@@ -100,6 +100,20 @@ def test_no_browser_anywhere_is_none(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert browser.find_chrome() is None
 
 
+def test_absolute_candidates_are_not_globbed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Path.glob raises NotImplementedError on an absolute pattern, so a host
+    # without Playwright's chromium must still reach the fixed install paths.
+    install = tmp_path / "opt/chrome"
+    install.parent.mkdir(parents=True)
+    install.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("LINUXDO_CHROME", raising=False)
+    monkeypatch.setattr(browser, "CHROME_GLOBS", ("/nope/chrome", str(install)))
+    assert browser.find_chrome() == install
+
+
 def test_a_display_is_required_but_not_assumed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DISPLAY", raising=False)
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)

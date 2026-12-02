@@ -77,11 +77,15 @@ def find_chrome(explicit: str | None = None) -> Path | None:
                 return path
             logger.warning("ignoring %s=%s: not a file, falling back", source, path)
     for pattern in CHROME_GLOBS:
-        for path in sorted(Path.home().glob(pattern.removeprefix("~/")), reverse=True):
-            if path.is_file():
-                return path
-        direct = Path(pattern).expanduser()
-        if not pattern.startswith("~") and direct.is_file():
+        # Path.glob refuses an absolute pattern on Python 3.13+, so only the
+        # tilde form globs; the rest are tested as plain paths.
+        if pattern.startswith("~/"):
+            for path in sorted(Path.home().glob(pattern.removeprefix("~/")), reverse=True):
+                if path.is_file():
+                    return path
+            continue
+        direct = Path(pattern)
+        if direct.is_file():
             return direct
     return None
 
