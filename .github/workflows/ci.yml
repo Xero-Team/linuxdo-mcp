@@ -23,11 +23,10 @@ jobs:
       matrix:
         python-version: ['3.14', '3.15']
     steps:
-      - uses: actions/checkout@v4
-        with:
-          # Fetch refs, not the commit by SHA: this repository's git backend
-          # refuses a by-SHA want ("couldn't find remote ref <sha>").
-          fetch-depth: 0
+      # This repository uses the SHA-256 object format, so checkout must
+      # initialise its local repository to match; v6 is the first major that
+      # reads the remote's format instead of always running a plain `git init`.
+      - uses: actions/checkout@v6
 
       - name: Set up uv and Python
         uses: astral-sh/setup-uv@v6
@@ -52,10 +51,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-        with:
-          # Same by-SHA fetch workaround as the quality job.
-          fetch-depth: 0
+      # Same SHA-256 reason as the quality job.
+      - uses: actions/checkout@v6
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v6
