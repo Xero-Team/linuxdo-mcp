@@ -1,0 +1,246 @@
+{
+ "post_stream": {
+  "posts": [
+   {
+    "id": 25002304,
+    "name": "user1",
+    "username": "user1",
+    "avatar_template": "user1",
+    "created_at": "2026-11-20T02:52:21.781Z",
+    "cooked": "<p>马上更新，必须支持，越来越好</p>",
+    "post_number": 4,
+    "post_type": 1,
+    "posts_count": 413,
+    "updated_at": "2026-11-20T02:52:21.781Z",
+    "reply_count": 1,
+    "reply_to_post_number": null,
+    "quote_count": 0,
+    "incoming_link_count": 3,
+    "reads": 6420,
+    "readers_count": 6419,
+    "score": 2413.8,
+    "yours": false,
+    "topic_id": 3208166,
+    "topic_slug": "topic",
+    "display_username": "user1",
+    "primary_group_name": null,
+    "flair_name": null,
+    "flair_url": null,
+    "flair_bg_color": null,
+    "flair_color": null,
+    "flair_group_id": null,
+    "badges_granted": [],
+    "version": 1,
+    "can_edit": false,
+    "can_delete": false,
+    "can_recover": false,
+    "can_see_hidden_post": false,
+    "can_wiki": false,
+    "read": true,
+    "user_title": "",
+    "bookmarked": false,
+    "raw": "马上更新，必须支持，越来越好",
+    "actions_summary": [
+     {
+      "id": 2,
+      "count": 74
+     }
+    ],
+    "moderator": false,
+    "admin": false,
+    "staff": false,
+    "user_id": 343725,
+    "hidden": false,
+    "trust_level": 2,
+    "deleted_at": null,
+    "user_deleted": false,
+    "edit_reason": null,
+    "can_view_edit_history": false,
+    "wiki": false,
+    "mentioned_users": [],
+    "post_url": "/t/topic/3208166/4",
+    "locale": null,
+    "is_localized": false,
+    "animated_avatar": null,
+    "boosts": [],
+    "can_boost": false,
+    "category_expert_approved_group": null,
+    "needs_category_expert_approval": null,
+    "can_manage_category_expert_posts": false,
+    "event": null,
+    "reactions": [
+     {
+      "id": "heart",
+      "type": "emoji",
+      "count": 71
+     },
+     {
+      "id": "+1",
+      "type": "emoji",
+      "count": 2
+     },
+     {
+      "id": "laughing",
+      "type": "emoji",
+      "count": 1
+     }
+    ],
+    "current_user_reaction": null,
+    "reaction_users_count": 74,
+    "current_user_used_main_reaction": false,
+    "user_signature": null,
+    "can_accept_answer": false,
+    "can_unaccept_answer": false,
+    "accepted_answer": false,
+    "topic_accepted_answer": null
+   },
+   {
+    "id": 25002311,
+    "name": "user1",
+    "username": "user1",
+    "avatar_template": "user1",
+    "created_at": "2026-11-20T02:52:34.464Z",
+    "cooked": "<p>同问官方安卓APP什么时候出来确实网页不太舒服 <img src=\"https://cdn.ldstatic.com/images/emoji/twemoji/face_with_monocle.png?v=16\" title=\":face_with_monocle:\" class=\"emoji\" alt=\":face_with_monocle:\" loading=\"lazy\" width=\"20\" height=\"20\"></p>",
+    "post_number": 5,
+    "post_type": 1,
+    "posts_count": 413,
+    "updated_at": "2026-11-20T02:52:34.464Z",
+    "reply_count": 1,
+    "reply_to_post_number": null,
+    "quote_count": 0,
+    "incoming_link_count": 2,
+    "reads": 5980,
+    "readers_count": 5979,
+    "score": 2200.8,
+    "yours": false,
+    "topic_id": 3208166,
+    "topic_slug": "topic",
+    "display_username": "user1",
+    "primary_group_name": null,
+    "flair_name": "trust_level_3",
+    "flair_url": "https://cdn3.ldstatic.com/original/3X/9/d/9d8a9be47928b3e1a35aaf632f9eeafa32600765.png",
+    "flair_bg_color": "2e303d",
+    "flair_color": "fff",
+    "flair_group_id": 13,
+    "badges_granted": [],
+    "version": 1,
+    "can_edit": false,
+    "can_delete": false,
+    "can_recover": false,
+    "can_see_hidden_post": false,
+    "can_wiki": false,
+    "read": true,
+    "user_title": "活跃用户",
+    "title_is_group": false,
+    "bookmarked": false,
+    "raw": "同问官方安卓APP什么时候出来确实网页不太舒服 :face_with_monocle:",
+    "actions_summary": [
+     {
+      "id": 2,
+      "count": 66
+     }
+    ],
+    "moderator": false,
+    "admin": false,
+    "staff": false,
+    "user_id": 469444,
+    "hidden": false,
+    "trust_level": 3,
+    "deleted_at": null,
+    "user_deleted": false,
+    "edit_reason": null,
+    "can_view_edit_history": false,
+    "wiki": false,
+    "user_status": {
+     "description": "猫猫待机中…ฅ(˶>ωᴗ◡",
+     "emoji": "speech_balloon",
+     "ends_at": null,
+     "message_bus_last_id": 6628
+    },
+    "mentioned_users": [],
+    "post_url": "/t/topic/3208166/5",
+    "locale": null,
+    "is_localized": false,
+    "animated_avatar": "//linuxdo-uploads.s3.ldstatic.com/original/4X/4/f/b/4fb699b8bea41711a8e8f035488299e814f759e1.webp",
+    "boosts": [],
+    "can_boost": false,
+    "category_expert_approved_group": null,
+    "needs_category_expert_approval": null,
+    "can_manage_category_expert_posts": false,
+    "event": null,
+    "reactions": [
+     {
+      "id": "heart",
+      "type": "emoji",
+      "count": 63
+     },
+     {
+      "id": "+1",
+      "type": "emoji",
+      "count": 2
+     },
+     {
+      "id": "distorted_face",
+      "type": "emoji",
+      "count": 1
+     }
+    ],
+    "current_user_reaction": null,
+    "reaction_users_count": 66,
+    "current_user_used_main_reaction": false,
+    "user_signature": null,
+    "can_accept_answer": false,
+    "can_unaccept_answer": false,
+    "accepted_answer": false,
+    "topic_accepted_answer": null
+   }
+  ]
+ },
+ "user_badges": {
+  "users": {},
+  "badges": {
+   "120": {
+    "id": 120,
+    "name": "元气满满",
+    "slug": "-",
+    "description": "在人生重要时刻身着元气战袍，留下美好回忆。",
+    "icon": "angles-up",
+    "image_url": null,
+    "badge_grouping_id": 5,
+    "badge_type_id": 1
+   },
+   "130": {
+    "id": 130,
+    "name": "破界者",
+    "slug": "-",
+    "description": "让我们一起来破界吧！",
+    "icon": "hammer",
+    "image_url": null,
+    "badge_grouping_id": 6,
+    "badge_type_id": 1
+   },
+   "102": {
+    "id": 102,
+    "name": "种子用户",
+    "slug": "-",
+    "description": "论坛创立前 1 个月内加入的种子用户！",
+    "icon": "seedling",
+    "image_url": null,
+    "badge_grouping_id": 6,
+    "badge_type_id": 1
+   },
+   "47": {
+    "id": 47,
+    "name": "Devotee",
+    "slug": "-",
+    "description": "连续 365 天访问",
+    "icon": "far-eye",
+    "image_url": null,
+    "badge_grouping_id": 2,
+    "badge_type_id": 1
+   }
+  }
+ },
+ "id": 3208166,
+ "related_topics": null
+}

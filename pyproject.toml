@@ -1,0 +1,125 @@
+[project]
+name = "linuxdo-mcp"
+version = "0.1.0"
+description = "MCP server for reading and searching linux.do"
+readme = "README.md"
+requires-python = ">=3.14"
+license = { text = "MIT" }
+authors = [{ name = "XeroTeam" }]
+dependencies = [
+    "mcp[cli]>=2.2,<3",
+    "httpx>=0.28",
+    # idcflare's edge judges the TLS fingerprint, which only curl_cffi reproduces;
+    # the linux.do path stays on httpx.
+    "curl-cffi>=0.11",
+    "pydantic>=2",
+    "selectolax>=1.0",
+]
+
+[project.optional-dependencies]
+# The Cloudflare fallback ladder needs a real browser; keep it optional so the
+# package stays importable and usable with httpx alone.
+browser = ["playwright>=1.50"]
+
+[project.urls]
+Homepage = "https://github.com/Xero-Team/linuxdo-mcp"
+Repository = "https://github.com/Xero-Team/linuxdo-mcp"
+Issues = "https://github.com/Xero-Team/linuxdo-mcp/issues"
+
+[project.scripts]
+linuxdo-mcp = "linuxdo_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "anyio>=4",
+    "inline-snapshot>=0.23",
+    "ruff>=0.14",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/linuxdo_mcp"]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "A",
+    "ASYNC",
+    "B",
+    "C4",
+    "C90",
+    "DTZ",
+    "E",
+    "F",
+    "FURB",
+    "G",
+    "I",
+    "ISC",
+    "N",
+    "PERF",
+    "PIE",
+    "PL",
+    "PTH",
+    "PT",
+    "RET",
+    "RSE",
+    "RUF",
+    "S",
+    "SIM",
+    "TC",
+    "TID",
+    "TRY",
+    "UP",
+    "W",
+]
+ignore = [
+    "E501",
+    "B008",
+    "RUF001",
+    # Literal HTTP status codes and page sizes read better inline.
+    "PLR2004",
+    # Raises inside try blocks are converted to tool errors at the MCP boundary.
+    "TRY301",
+    # Exception messages carry the endpoint-specific context that makes them actionable.
+    "TRY003",
+]
+
+[tool.ruff.lint.pylint]
+max-args = 10
+
+[tool.ruff.lint.isort]
+known-first-party = ["linuxdo_mcp"]
+combine-as-imports = true
+
+[tool.ruff.lint.per-file-ignores]
+# The transport client exposes httpx's per-request timeout API and raw JSON.
+"src/linuxdo_mcp/http.py" = ["ANN401", "ASYNC109"]
+# The browser ladder takes an explicit budget and imports Playwright lazily so the
+# package stays importable without the optional extra.
+"src/linuxdo_mcp/browser.py" = ["ASYNC109", "ASYNC240", "PLC0415"]
+# curl_cffi is a C extension only one site needs, so it is imported on demand.
+"src/linuxdo_mcp/transport.py" = ["PLC0415"]
+# MCP evaluates tool and middleware annotations at runtime, so those imports stay live.
+"src/linuxdo_mcp/server.py" = ["PLR0915", "PLR0917", "TC001", "TC002", "TC003"]
+# Upstream Discourse payloads are untyped JSON until each area module validates them.
+"src/linuxdo_mcp/discourse/*.py" = ["ANN401"]
+"tests/*.py" = ["S101", "SLF001"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+docstring-code-format = true
