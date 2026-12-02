@@ -20,6 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Fetch refs, not the commit by SHA: this repository's git backend
+          # refuses a by-SHA want ("couldn't find remote ref <sha>").
+          fetch-depth: 0
 
       - uses: actions/dependency-review-action@v4
         with:
