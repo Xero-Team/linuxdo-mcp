@@ -56,6 +56,18 @@ class _CacheEntry:
     value: Any
 
 
+def _default_port(parsed: Any) -> bool:
+    """Whether a parsed URL points at 443, the only port the allowlists cover.
+
+    ``parsed.port`` raises on a malformed or out-of-range port in untrusted input,
+    which is a refusal rather than an error worth surfacing.
+    """
+    try:
+        return parsed.port in (None, 443)
+    except ValueError:
+        return False
+
+
 def is_challenge(response: Any) -> bool:
     """Whether the edge answered instead of Discourse.
 
@@ -98,7 +110,6 @@ class Http:
         *,
         params: dict[str, Any] | None = None,
         ttl: float | None = None,
-        refresh_on_challenge: bool = True,
     ) -> Any:
         """Fetch a forum JSON document, refreshing the clearance at most once."""
         url = self._url(path)
@@ -109,7 +120,7 @@ class Http:
 
         response = await self._send(url, params)
         if is_challenge(response):
-            if not self._can_refresh() or not refresh_on_challenge:
+            if not self._can_refresh():
                 raise self._challenge_error()
             self.session.record_challenge()
             response = await self._refresh_and_retry(url, params)
@@ -136,10 +147,12 @@ class Http:
         for attempt in range(RETRY_ATTEMPTS):
             try:
                 async with self.transport.stream(target, headers=headers) as response:
-                    if response.status_code in RETRY_STATUSES and attempt < RETRY_ATTEMPTS - 1:
+                    if response.status_code in RETRY_STATUSES:
                         last_status = response.status_code
+                        if attempt == RETRY_ATTEMPTS - 1:
+                            break
                     else:
-                        return await _read_image(response, path, limit)
+                        return await _read_image(response, path, limit, self.site.name)
             except TransportError as exc:
                 last_error = exc
                 if attempt == RETRY_ATTEMPTS - 1:
@@ -180,21 +193,22 @@ class Http:
         last_error: TransportError | None = None
         for attempt in range(RETRY_ATTEMPTS):
             try:
-                response = await self.transport.get(target, headers=headers)
+                async with self.transport.stream(target, headers=headers) as response:
+                    if response.status_code in RETRY_STATUSES:
+                        last_status = response.status_code
+                        if attempt == RETRY_ATTEMPTS - 1:
+                            break
+                    else:
+                        return await _read_body(response, path, self.site.name)
             except TransportError as exc:
-                # A timeout or a dropped connection is as retryable as a 5xx, and it
-                # must never escape this layer as a raw client exception: callers only
-                # handle the typed errors from linuxdo_mcp.errors.
+                # A timeout, a dropped connection, or a stream cut mid-body is as
+                # retryable as a 5xx, and it must never escape this layer as a raw
+                # client exception: callers only handle the typed errors from
+                # linuxdo_mcp.errors.
                 last_error = exc
-                if attempt < RETRY_ATTEMPTS - 1:
-                    await asyncio.sleep(RETRY_BACKOFF * (2**attempt))
-                    continue
-                break
-            if response.status_code in RETRY_STATUSES and attempt < RETRY_ATTEMPTS - 1:
-                last_status = response.status_code
-                await asyncio.sleep(RETRY_BACKOFF * (2**attempt))
-                continue
-            return response
+                if attempt == RETRY_ATTEMPTS - 1:
+                    break
+            await asyncio.sleep(RETRY_BACKOFF * (2**attempt))
         if last_error is not None:
             raise UpstreamError(self._transport_message(last_error, path)) from _underlying(
                 last_error
@@ -218,9 +232,13 @@ class Http:
 
     def _url(self, path: str) -> str:
         url = path if path.startswith("http") else f"{self.site.base_url}{path}"
-        host = (urlparse(url).hostname or "").lower()
-        if host != self.site.host:
-            raise OutboundUrlError(f"Refusing to request {host}: only {self.site.host} is allowed.")
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or host != self.site.host or not _default_port(parsed):
+            raise OutboundUrlError(
+                f"Refusing to request {parsed.scheme or 'unknown'}://{host or url}: only "
+                f"https://{self.site.host} on port 443 is allowed."
+            )
         return url
 
     def _decode(self, response: Response, path: str) -> Any:
@@ -230,6 +248,12 @@ class Http:
                 f"{self.site.name} returned HTTP {status} for {path}: "
                 "deleted, private, or never existed."
             )
+        if 300 <= status < 400:
+            raise UpstreamError(
+                f"{self.site.name} redirected {path} to "
+                f"{response.headers.get('location') or 'another location'} (HTTP {status}); "
+                "this server does not follow redirects."
+            )
         if status in {401, 403}:
             raise AuthRequiredError(
                 f"{self.site.name} returned HTTP {status} for {path}: {self._auth_reason()}"
@@ -238,7 +262,6 @@ class Http:
             raise RateLimitedError(retry_after=_retry_after(response), site=self.site.name)
         if status >= 400:
             raise UpstreamError(f"{self.site.name} returned HTTP {status} for {path}.")
-        _check_size(response, path, self.site.name)
         try:
             return response.json()
         except ValueError as exc:
@@ -282,11 +305,15 @@ class Http:
         """
         parsed = urlparse(url)
         host = (parsed.hostname or "").lower()
-        if parsed.scheme != "https" or not sites.media_host_allowed(self.site, host):
+        if (
+            parsed.scheme != "https"
+            or not _default_port(parsed)
+            or not sites.media_host_allowed(self.site, host)
+        ):
             allowed = ", ".join(self.site.media_hosts)
             raise OutboundUrlError(
                 f"Refusing to fetch {host or url}: post images are served from "
-                f"{allowed} hosts over https only."
+                f"{allowed} hosts over https on port 443 only."
             )
         return url
 
@@ -330,10 +357,13 @@ def _underlying(error: TransportError) -> BaseException:
 
 def _with_params(url: str, params: dict[str, Any] | None) -> str:
     """Append ``params`` to ``url`` here, so both transports encode them the same way."""
-    if not params:
+    query = urlencode(params, doseq=True) if params else ""
+    if not query:
+        # An empty list value encodes to nothing; a bare trailing '?' is not a URL
+        # any caller meant to send.
         return url
     separator = "&" if "?" in url else "?"
-    return f"{url}{separator}{urlencode(params, doseq=True)}"
+    return f"{url}{separator}{query}"
 
 
 def _cache_key(url: str, params: dict[str, Any] | None) -> str:
@@ -350,18 +380,28 @@ def _retry_after(response: Response) -> float:
     return 20.0
 
 
-async def _read_image(response: StreamingResponse, path: str, limit: int) -> tuple[bytes, str]:
+async def _read_image(
+    response: StreamingResponse, path: str, limit: int, site_name: str
+) -> tuple[bytes, str]:
     """Validate one image response and stream it in under the byte cap."""
     status = response.status_code
     if status in {404, 410}:
-        raise NotFoundError(f"the CDN no longer has {path} (HTTP {status}).")
+        raise NotFoundError(f"{site_name}'s media host no longer has {path} (HTTP {status}).")
+    if 300 <= status < 400:
+        raise UpstreamError(
+            f"{site_name}'s media host redirected {path} to "
+            f"{response.headers.get('location') or 'another location'} (HTTP {status}); "
+            "post images are fetched from the allowlist only, so redirects are not followed."
+        )
     if status == 429:
-        raise RateLimitedError(retry_after=_retry_after(response))
+        raise RateLimitedError(retry_after=_retry_after(response), site=f"{site_name}'s media host")
     if status >= 400:
-        raise UpstreamError(f"the CDN returned HTTP {status} for {path}.")
+        raise UpstreamError(f"{site_name}'s media host returned HTTP {status} for {path}.")
     mime = response.headers.get("content-type", "").split(";")[0].strip().lower()
-    if not mime.startswith("image/"):
-        raise UpstreamError(f"the CDN served {mime or 'no content type'} for {path}, not an image.")
+    if not mime.startswith("image/") or mime == "image/":
+        raise UpstreamError(
+            f"{site_name}'s media host served {mime or 'no content type'} for {path}, not an image."
+        )
     declared = response.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > limit:
         raise ImageTooLargeError(f"{path} is {declared} bytes; this call allows {limit}.")
@@ -380,11 +420,26 @@ def _image_headers() -> dict[str, str]:
     return headers
 
 
-def _check_size(response: Response, path: str, site_name: str) -> None:
+async def _read_body(response: StreamingResponse, path: str, site_name: str) -> Response:
+    """Buffer one response under ``MAX_BODY_BYTES``, stopping at the cap.
+
+    Reading through the stream is what makes the cap real: a chunked reply with no
+    ``content-length`` would otherwise be buffered whole before any check ran.
+    """
     declared = response.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
         raise UpstreamError(
             f"{site_name} returned {declared} bytes for {path}; the limit is {MAX_BODY_BYTES}."
         )
-    if len(response.content) > MAX_BODY_BYTES:
-        raise UpstreamError(f"{site_name} returned more than {MAX_BODY_BYTES} bytes for {path}.")
+    buffer = bytearray()
+    async for chunk in response.iter_bytes():
+        buffer.extend(chunk)
+        if len(buffer) > MAX_BODY_BYTES:
+            raise UpstreamError(
+                f"{site_name} returned more than {MAX_BODY_BYTES} bytes for {path}."
+            )
+    return Response(
+        status_code=response.status_code,
+        headers=response.headers,
+        content=bytes(buffer),
+    )

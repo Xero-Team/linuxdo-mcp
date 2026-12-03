@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 from linuxdo_mcp import sites
 from linuxdo_mcp.errors import (
@@ -15,8 +19,9 @@ from linuxdo_mcp.errors import (
     RateLimitedError,
     UpstreamError,
 )
-from linuxdo_mcp.http import Http, is_challenge
+from linuxdo_mcp.http import Http, _with_params, is_challenge
 from linuxdo_mcp.session import Session
+from linuxdo_mcp.transport import Headers
 
 CHALLENGE_HTML = b"<html><head><title>Just a moment...</title></head><body>cf_chl_opt</body></html>"
 
@@ -66,6 +71,32 @@ def windowed(*responses: Any) -> tuple[Any, list[httpx.Request]]:
         return responses[index]
 
     return handler, seen
+
+
+class FloodStream:
+    """A response that declares no length and never stops sending."""
+
+    status_code = 200
+    headers = Headers({})
+
+    def iter_bytes(self) -> AsyncIterator[bytes]:
+        async def chunks() -> AsyncIterator[bytes]:
+            for _ in range(9):
+                yield b"x" * (1024 * 1024)
+
+        return chunks()
+
+
+class FloodTransport:
+    """The smallest transport that satisfies the streaming interface."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    @asynccontextmanager
+    async def stream(self, url: str, *, headers: Any) -> AsyncIterator[FloodStream]:
+        self.calls += 1
+        yield FloodStream()
 
 
 def test_challenge_detected_from_header() -> None:
@@ -150,6 +181,44 @@ async def test_requests_challenged_together_share_one_browser_run() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_redirect_is_reported_instead_of_followed() -> None:
+    handler, seen = windowed(
+        httpx.Response(301, headers={"location": "https://example.com/moved"}, json={})
+    )
+    http = make_http(handler)
+    # Following the hop would leave the site's allowlist; both transports refuse it.
+    with pytest.raises(UpstreamError) as excinfo:
+        await http.get_json("/c/announcement/49.json")
+    assert len(seen) == 1
+    assert "https://example.com/moved" in str(excinfo.value)
+    assert "does not follow redirects" in str(excinfo.value)
+
+
+@pytest.mark.anyio
+async def test_a_persistently_failing_image_reports_the_attempts() -> None:
+    handler, seen = windowed(httpx.Response(503, json={}))
+    http = make_http(handler)
+    with pytest.raises(UpstreamError) as excinfo:
+        await http.get_image("https://cdn3.ldstatic.com/original/x.png", max_bytes=1024)
+    assert len(seen) == 3
+    assert "HTTP 503" in str(excinfo.value)
+    assert "after 3 attempts" in str(excinfo.value)
+
+
+@pytest.mark.anyio
+async def test_a_redirected_image_is_not_followed_off_the_media_host() -> None:
+    handler, seen = windowed(
+        httpx.Response(302, headers={"location": "https://evil.example/x.png"})
+    )
+    http = make_http(handler)
+    with pytest.raises(UpstreamError) as excinfo:
+        await http.get_image("https://cdn3.ldstatic.com/original/x.png", max_bytes=1024)
+    assert len(seen) == 1
+    assert "https://evil.example/x.png" in str(excinfo.value)
+    assert "not followed" in str(excinfo.value)
+
+
+@pytest.mark.anyio
 async def test_not_found_carries_the_path() -> None:
     handler, _ = windowed(httpx.Response(404, json={"errors": []}))
     http = make_http(handler)
@@ -177,6 +246,7 @@ async def test_server_errors_are_retried_then_reported() -> None:
         await http.get_json("/latest.json")
     assert len(seen) == 3
     assert "HTTP 503" in str(excinfo.value)
+    assert "after 3 attempts" in str(excinfo.value)
 
 
 @pytest.mark.anyio
@@ -247,6 +317,39 @@ async def test_foreign_host_is_refused_before_any_request() -> None:
 
 
 @pytest.mark.anyio
+async def test_params_that_encode_to_nothing_leave_no_trailing_mark() -> None:
+    # An empty list is the one shape doseq drops entirely; sending a bare "?"
+    # would be a URL no caller meant to build.
+    assert _with_params("https://linux.do/t/1.json", {"post_ids[]": []}) == (
+        "https://linux.do/t/1.json"
+    )
+    assert _with_params("https://linux.do/t/1.json", {"page": 0}) == (
+        "https://linux.do/t/1.json?page=0"
+    )
+
+
+@pytest.mark.anyio
+async def test_a_plain_http_url_is_refused_before_any_request() -> None:
+    handler, seen = windowed(httpx.Response(200, json={}))
+    http = make_http(handler)
+    # Downgrading the scheme would send the clearance cookie in cleartext.
+    with pytest.raises(OutboundUrlError) as excinfo:
+        await http.get_json("http://linux.do/latest.json")
+    assert seen == []
+    assert "only https://linux.do" in str(excinfo.value)
+
+
+@pytest.mark.anyio
+async def test_a_non_default_port_is_refused_before_any_request() -> None:
+    handler, seen = windowed(httpx.Response(200, json={}))
+    http = make_http(handler)
+    # A port is part of the origin: :8443 is not the host the allowlist pins.
+    with pytest.raises(OutboundUrlError):
+        await http.get_json("https://linux.do:8443/latest.json")
+    assert seen == []
+
+
+@pytest.mark.anyio
 async def test_oversized_body_is_rejected() -> None:
     handler, _ = windowed(
         httpx.Response(200, headers={"content-length": str(9 * 1024 * 1024)}, json={})
@@ -255,6 +358,17 @@ async def test_oversized_body_is_rejected() -> None:
     with pytest.raises(UpstreamError) as excinfo:
         await http.get_json("/site.json")
     assert "limit is" in str(excinfo.value)
+
+
+@pytest.mark.anyio
+async def test_a_chunked_body_is_cut_at_the_cap_not_buffered_whole() -> None:
+    transport = FloodTransport()
+    http = Http(transport)
+    with pytest.raises(UpstreamError) as excinfo:
+        await http.get_json("/latest.json")
+    assert "more than" in str(excinfo.value)
+    # One attempt: an oversized body is not a transient failure worth retrying.
+    assert transport.calls == 1
 
 
 @pytest.mark.anyio
