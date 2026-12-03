@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from linuxdo_mcp import browser
+from linuxdo_mcp import browser, sites
 from linuxdo_mcp.errors import BrowserUnavailableError
 
 
@@ -168,7 +168,9 @@ async def test_acquire_refuses_without_a_display(
     monkeypatch.delenv("DISPLAY", raising=False)
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     with pytest.raises(BrowserUnavailableError) as excinfo:
-        await browser.acquire(tmp_path / "profile", chrome=Path("/usr/bin/chrome"))
+        await browser.acquire(
+            tmp_path / "profile", site=sites.LINUXDO, chrome=Path("/usr/bin/chrome")
+        )
     assert "doctor --refresh" in str(excinfo.value)
     assert "copy the session file" in str(excinfo.value)
 

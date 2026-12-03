@@ -46,10 +46,12 @@ def browser_runs(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     async def acquire(
         profile_dir: Path,
         *,
+        site: sites.Site,
         chrome: Path,
         timeout: float,  # noqa: ASYNC109 - mirrors browser.acquire's signature
     ) -> Any:
         runs.append(1)
+        assert site is sites.LINUXDO
         return browser.Clearance(
             user_agent=f"agent/{len(runs)}",
             cookie=f"cf_clearance=run{len(runs)}",
@@ -68,8 +70,15 @@ def test_a_missing_clearance_is_missing_not_stale(tmp_path: Path) -> None:
     assert status.acquired_at is None
 
 
-def test_a_site_without_a_clearance_reports_itself_anonymous(tmp_path: Path) -> None:
-    # A linux.do cookie may sit in the same cache directory; it belongs to that
+def test_a_non_object_state_file_is_ignored(tmp_path: Path) -> None:
+    # A truncated or hand-edited cache file must not crash the process at startup.
+    (tmp_path / "session.json").write_text("[1, 2, 3]", encoding="utf-8")
+    assert make_session(tmp_path).status().mode == "missing"
+
+
+def test_a_site_without_a_clearance_reports_itself_anonymous(
+    tmp_path: Path,
+) -> None:  # A linux.do cookie may sit in the same cache directory; it belongs to that
     # site, so an idcflare session must not adopt or report it.
     write_state(tmp_path / "session.json", days_old=1)
     status = make_session(tmp_path, sites.IDCFLARE).status()
@@ -174,6 +183,7 @@ async def test_refresh_is_serialized(tmp_path: Path, monkeypatch: pytest.MonkeyP
     async def acquire(
         profile_dir: Path,
         *,
+        site: sites.Site,
         chrome: Path,
         timeout: float,  # noqa: ASYNC109 - mirrors browser.acquire's signature
     ) -> Any:

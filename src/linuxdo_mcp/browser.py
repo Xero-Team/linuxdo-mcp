@@ -1,9 +1,11 @@
-"""Get a Cloudflare clearance for linux.do with a real browser, once.
+"""Get a Cloudflare clearance for a forum with a real browser, once.
 
 linux.do answers every anonymous JSON request with a managed challenge. A real
 headful Chromium solves it in a few seconds and leaves ``cf_clearance`` in its
 profile; after that the cookie is all an HTTP client needs, so this module runs
-rarely and :mod:`linuxdo_mcp.http` does the actual work.
+rarely and :mod:`linuxdo_mcp.http` does the actual work. The site is a parameter
+rather than a constant, so the same fallback serves any forum whose edge
+challenges anonymous clients.
 
 Headless Chromium never passes here (verified 2026-12-01: 403 with a valid
 clearance on disk), so the browser must have a display.
@@ -19,14 +21,15 @@ import socket
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from linuxdo_mcp.errors import BrowserUnavailableError, ChallengeError
 
+if TYPE_CHECKING:
+    from linuxdo_mcp import sites
+
 logger = logging.getLogger(__name__)
 
-BASE_URL: Final = "https://linux.do"
-PROBE_PATH: Final = "/latest.json"
 # Turnstile loads a frame from an IPv6-only host; hosts without IPv6 need the
 # name pinned to a Cloudflare IPv4 edge or the challenge never completes.
 TURNSTILE_HOST: Final = "brunhild.challenges.cloudflare.com"
@@ -159,6 +162,7 @@ def _now() -> str:
 async def acquire(
     profile_dir: Path,
     *,
+    site: sites.Site,
     chrome: Path,
     timeout: float = ACQUIRE_TIMEOUT,
 ) -> Clearance:
@@ -169,9 +173,9 @@ async def acquire(
     """
     if not display_available():
         raise BrowserUnavailableError(
-            "linux.do needs a Cloudflare challenge solved by a real browser window, but this "
-            "host has no display. Run 'linuxdo-mcp doctor --refresh' on a desktop session, "
-            "or copy the session file from one that has it."
+            f"{site.name} needs a Cloudflare challenge solved by a real browser window, but "
+            "this host has no display. Run 'linuxdo-mcp doctor --refresh' on a desktop "
+            "session, or copy the session file from one that has it."
         )
     try:
         from playwright.async_api import async_playwright
@@ -205,10 +209,10 @@ async def acquire(
             browser = await _connect(playwright, port, timeout)
             context = browser.contexts[0] if browser.contexts else await browser.new_context()
             page = context.pages[0] if context.pages else await context.new_page()
-            await page.goto(BASE_URL, wait_until="load", timeout=timeout * 1000)
+            await page.goto(site.base_url, wait_until="load", timeout=timeout * 1000)
             await _wait_for_clearance(page, timeout)
             user_agent = await page.evaluate("navigator.userAgent")
-            cookies = await context.cookies(BASE_URL)
+            cookies = await context.cookies(site.base_url)
             await _shutdown(context, page, browser)
     finally:
         await _reap(process)
@@ -220,7 +224,7 @@ async def acquire(
             "Rerun 'linuxdo-mcp doctor --refresh'."
         )
     cookie = "; ".join(f"{c['name']}={c['value']}" for c in cookies)
-    logger.info("acquired linux.do clearance for %s", profile_dir)
+    logger.info("acquired %s clearance for %s", site.name, profile_dir)
     return Clearance(user_agent=user_agent, cookie=cookie, acquired_at=_now())
 
 

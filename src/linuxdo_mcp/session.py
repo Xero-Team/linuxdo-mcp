@@ -77,6 +77,9 @@ class Session:
             raw = json.loads(self.state_file.read_text(encoding="utf-8"))
         except OSError, ValueError:
             return
+        if not isinstance(raw, dict):
+            logger.warning("ignoring %s: not a JSON object", self.state_file)
+            return
         cookie = raw.get("cookie")
         if isinstance(cookie, str) and cookie:
             self._cookie = cookie
@@ -158,7 +161,10 @@ class Session:
                 "LINUXDO_CHROME to a Chrome executable, then run 'linuxdo-mcp doctor --refresh'."
             )
         clearance = await browser.acquire(
-            self.profile_dir, chrome=chrome, timeout=self._acquire_timeout
+            self.profile_dir,
+            site=self.site,
+            chrome=chrome,
+            timeout=self._acquire_timeout,
         )
         self._cookie = clearance.cookie
         self._user_agent = clearance.user_agent
@@ -175,11 +181,21 @@ class Session:
             "acquired_at": clearance.acquired_at,
         }
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.state_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload), encoding="utf-8")
-        # The file is the credential: nobody but this user may read it.
-        tmp.chmod(0o600)
-        tmp.replace(self.state_file)
+        # The pid keeps two processes refreshing at once from interleaving into the
+        # same temporary file and publishing a half-written credential.
+        tmp = self.state_file.with_suffix(f".{os.getpid()}.tmp")
+        data = json.dumps(payload).encode("utf-8")
+        # The file is the credential: create it 0600 from the first byte instead of
+        # writing it world-readable and narrowing the mode afterwards.
+        try:
+            descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            tmp.replace(self.state_file)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def _parse_ts(value: str | None) -> float | None:
