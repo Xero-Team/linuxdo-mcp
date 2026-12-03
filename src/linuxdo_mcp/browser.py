@@ -43,6 +43,11 @@ CHROME_GLOBS: Final = (
 )
 ACQUIRE_TIMEOUT: Final = 90.0
 POLL_INTERVAL: Final = 2.0
+# A fresh challenge frame reports its size before the widget accepts a click,
+# so the first click waits and later ones are spaced out in case it was early.
+CLICK_DELAY: Final = 5.0
+CLICK_RETRY: Final = 10.0
+MAX_CLICKS: Final = 3
 # Teardown budget: Chromium usually exits on Browser.close, but a stuck renderer
 # can hold the profile lock and hang the whole refresh, so each step is bounded.
 REAP_TIMEOUT: Final = 20.0
@@ -287,7 +292,9 @@ async def _wait_for_clearance(page: Any, timeout: float) -> None:
     possible. It is attempted until the cross-origin frame finishes loading.
     """
     deadline = asyncio.get_running_loop().time() + timeout
-    clicked = False
+    started = asyncio.get_running_loop().time()
+    clicks = 0
+    last_click = started
     while asyncio.get_running_loop().time() < deadline:
         try:
             status = await page.evaluate(_PROBE_SCRIPT)
@@ -295,8 +302,11 @@ async def _wait_for_clearance(page: Any, timeout: float) -> None:
             status = None
         if status == 200:
             return
-        if not clicked:
-            clicked = await _click_turnstile(page)
+        now = asyncio.get_running_loop().time()
+        wait = CLICK_DELAY if clicks == 0 else CLICK_RETRY
+        if clicks < MAX_CLICKS and now - last_click >= wait and await _click_turnstile(page):
+            clicks += 1
+            last_click = now
         await asyncio.sleep(POLL_INTERVAL)
     raise ChallengeError(
         "The browser window stayed on the Cloudflare challenge for too long. Solve it once "
