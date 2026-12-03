@@ -1,0 +1,23 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "linuxdo": {
+        "type": "local",
+        "command": [".venv/bin/linuxdo-mcp"],
+        "cwd": ".",
+        "environment": {
+          "LINUXDO_SITE": "linuxdo"
+        }
+      },
+      "idcflare": {
+        "type": "local",
+        "command": [".venv/bin/linuxdo-mcp"],
+        "cwd": ".",
+        "environment": {
+          "LINUXDO_SITE": "idcflare"
+        }
+      }
+    }
+  }
+}
