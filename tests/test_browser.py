@@ -175,6 +175,61 @@ async def test_acquire_refuses_without_a_display(
     assert "copy the session file" in str(excinfo.value)
 
 
+class FakeLocator:
+    """Stands in for the challenge frame's body, recording the click it receives."""
+
+    def __init__(self, clicks: list[dict[str, object]], *, fail: bool = False) -> None:
+        self.clicks = clicks
+        self.fail = fail
+
+    async def click(self, *, position: dict[str, float], timeout: float) -> None:
+        if self.fail:
+            raise RuntimeError("the widget has not been drawn yet")
+        self.clicks.append({"position": position, "timeout": timeout})
+
+
+class FakeFrame:
+    def __init__(self, url: str, clicks: list[dict[str, object]], *, fail: bool = False) -> None:
+        self.url = url
+        self.clicks = clicks
+        self.fail = fail
+
+    def locator(self, selector: str) -> FakeLocator:
+        assert selector == "body"
+        return FakeLocator(self.clicks, fail=self.fail)
+
+
+class FakePage:
+    def __init__(self, frames: list[FakeFrame]) -> None:
+        self.frames = frames
+
+
+@pytest.mark.anyio
+async def test_click_turnstile_ticks_the_challenge_checkbox() -> None:
+    clicks: list[dict[str, object]] = []
+    page = FakePage(
+        [
+            FakeFrame("https://linux.do/", clicks),
+            FakeFrame("https://challenges.cloudflare.com/cdn-cgi/challenge-platform", clicks),
+        ]
+    )
+    assert await browser._click_turnstile(page) is True
+    assert clicks == [{"position": {"x": 20, "y": 33}, "timeout": 2_000}]
+
+
+@pytest.mark.anyio
+async def test_click_turnstile_retries_while_the_frame_is_still_drawing() -> None:
+    clicks: list[dict[str, object]] = []
+    page = FakePage([FakeFrame("https://challenges.cloudflare.com/x", clicks, fail=True)])
+    assert await browser._click_turnstile(page) is False
+    assert clicks == []
+
+
+@pytest.mark.anyio
+async def test_click_turnstile_reports_no_frame_before_the_challenge_loads() -> None:
+    assert await browser._click_turnstile(FakePage([])) is False
+
+
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"

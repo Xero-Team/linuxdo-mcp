@@ -115,7 +115,7 @@ combine-as-imports = true
 "src/linuxdo_mcp/server.py" = ["PLR0915", "PLR0917", "TC001", "TC002", "TC003"]
 # Upstream Discourse payloads are untyped JSON until each area module validates them.
 "src/linuxdo_mcp/discourse/*.py" = ["ANN401"]
-"tests/*.py" = ["S101", "SLF001"]
+"tests/*.py" = ["S101", "SLF001", "ASYNC109"]
 
 [tool.ruff.format]
 quote-style = "double"

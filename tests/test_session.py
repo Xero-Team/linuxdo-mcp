@@ -48,7 +48,7 @@ def browser_runs(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         *,
         site: sites.Site,
         chrome: Path,
-        timeout: float,  # noqa: ASYNC109 - mirrors browser.acquire's signature
+        timeout: float,
     ) -> Any:
         runs.append(1)
         assert site is sites.LINUXDO
@@ -185,7 +185,7 @@ async def test_refresh_is_serialized(tmp_path: Path, monkeypatch: pytest.MonkeyP
         *,
         site: sites.Site,
         chrome: Path,
-        timeout: float,  # noqa: ASYNC109 - mirrors browser.acquire's signature
+        timeout: float,
     ) -> Any:
         nonlocal peak
         active.append(1)

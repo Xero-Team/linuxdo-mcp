@@ -280,7 +280,14 @@ async def _exited(process: Any, timeout: float) -> bool:
 
 
 async def _wait_for_clearance(page: Any, timeout: float) -> None:
+    """Poll the challenge until it clears, ticking its checkbox once it is drawn.
+
+    A fresh profile shows the managed challenge's "Verify you are human" box and
+    never clears on its own, so the click is what makes an unattended refresh
+    possible. It is attempted until the cross-origin frame finishes loading.
+    """
     deadline = asyncio.get_running_loop().time() + timeout
+    clicked = False
     while asyncio.get_running_loop().time() < deadline:
         try:
             status = await page.evaluate(_PROBE_SCRIPT)
@@ -288,8 +295,30 @@ async def _wait_for_clearance(page: Any, timeout: float) -> None:
             status = None
         if status == 200:
             return
+        if not clicked:
+            clicked = await _click_turnstile(page)
         await asyncio.sleep(POLL_INTERVAL)
     raise ChallengeError(
         "The browser window stayed on the Cloudflare challenge for too long. Solve it once "
         "in that window, then rerun 'linuxdo-mcp doctor --refresh'."
     )
+
+
+async def _click_turnstile(page: Any) -> bool:
+    """Tick the Turnstile checkbox, which lives in a cross-origin frame.
+
+    The widget is a canvas rather than a labelled input, and its frame is
+    cross-origin, so the checkbox is clicked by position inside that frame.
+    """
+    frame = next(
+        (candidate for candidate in page.frames if "challenges.cloudflare.com" in candidate.url),
+        None,
+    )
+    if frame is None:
+        return False
+    try:
+        await frame.locator("body").click(position={"x": 20, "y": 33}, timeout=2_000)
+    except Exception as exc:
+        logger.info("challenge checkbox not clickable yet (%s)", exc)
+        return False
+    return True
