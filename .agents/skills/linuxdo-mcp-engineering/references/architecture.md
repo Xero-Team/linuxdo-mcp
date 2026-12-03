@@ -62,14 +62,17 @@ Two sites exist today:
   a hostname, and error messages interpolate `site.name`.
 - `transport.py` owns the two HTTP clients and translates each library's failures
   into `TransportError(kind, detail, timeout)`, so `http.py` handles no library
-  exception type.
+  exception type. Both are configured not to follow redirects: a hop would leave
+  the site's allowlist, and the two clients disagree on the default.
 - `discourse/topics.py` owns the listing and topic routes: `/latest.json`,
   `/top.json`, `/filter.json`, `/c/{slug}/{id}.json`, `/tag/{slug}.json` and
-  `/t/{id}.json`. It maps raw payloads to models in private `_listing` /
-  `_topic` / `_post` helpers.
+  `/t/{id}.json`. It maps raw payloads to models in private `_listing` and
+  `_topic` helpers.
 - `discourse/posts.py` owns the single-post read (`/t/{id}/posts.json` with
   `post_ids[]`) and the body policy shared with `topics.py`: raw-first with a
-  `to_text` fallback, then truncation at `max_chars`.
+  `to_text` fallback, then truncation at `max_chars`. The window keeps only the
+  ids the caller asked for, so a route that answers with extras cannot leak them
+  into an exact read.
 - `discourse/search.py` owns `/search.json`: it joins the parallel `posts` and
   `topics` arrays by topic id, strips highlight markup from `blurb`, and turns a
   200-with-`error_type` refusal into `AuthRequiredError`.
@@ -79,6 +82,7 @@ Two sites exist today:
 - `http.py` owns the per-site allowlist, retry (`{502,503,504}`, `0.5 * 2**n`, 3
   attempts), cache (60 s, 64 entries), body cap (8 MiB), challenge detection and
   the one-refresh handshake (skipped entirely when the site needs no clearance).
+  A 3xx is refused with its `Location` named, never followed.
 - `session.py` owns the cookie, the User-Agent, staleness (30-day soft TTL) and
   the atomic `0600` write. It loads nothing and refreshes nothing for a site whose
   `requires_clearance` is false, and reports `mode: "anonymous"` there.
@@ -92,8 +96,8 @@ Two sites exist today:
 | Tool | Upstream | Notes |
 | --- | --- | --- |
 | `browse_topics` | `/latest.json`, `/top.json?period=`, `/filter.json?q=` | `sort` (latest/top/hot/category/tag/filter), `period`, `order`, `status`, `page`; `limit` trims and withholds `next_page` |
-| `search` | `/search.json?q=&page=` | **idcflare only**; hits carry topic/post ids, excerpt, author; `limit` trims like `browse_topics` |
-| `get_topic` | `/t/{id}.json`, optional `post_ids[]` | text bodies, `include_raw` + `max_post_chars`, `ttl=0`, `stream_length` is the "more posts" signal |
+| `search` | `/search.json?q=&page=` | **idcflare only**; hits carry topic/post ids, excerpt, author; `limit` (default 50) trims like `browse_topics` |
+| `get_topic` | `/t/{id}.json`, optional `post_ids[]` | text bodies, `include_raw` + `max_post_chars`, `ttl=0`; `next_post_number` is the cursor and windows overlap |
 | `get_post` | `/t/{id}/posts.json?post_ids[]=` | one post, same body controls |
 | `get_post_image` | the site's `media_hosts` only | one image per call as an MCP `image` block, byte-capped with a render fallback |
 | `get_user` | `/u/{username}.json`, `/summary.json` | profile plus optional activity totals |
@@ -119,16 +123,17 @@ extension path has evidence behind it.
   `{tag_note}`, `{session_note}` and `{media_hosts}`; `_tool(...)` fills them in
   before `mcp.tool` sees the function. Never hardcode a forum name in a tool
   description, and never describe a tool the site does not register.
-- `browse_topics` uses `Field(pattern=...)` to constrain `sort` and `period`, so a
-  bad argument fails at validation with a schema-shaped message instead of at the
-  forum.
+- `browse_topics` uses `Literal` types to constrain `sort`, `period`, `order`
+  and `status`, so a bad argument fails at validation with a schema-shaped
+  message instead of at the forum.
 - Errors map through one function: `raise ToolError(describe_tool_error(exc)) from exc`.
   Every new tool gets the same `try/except UpstreamError` shape. The messages
   interpolate `site.name`; only `linuxdo_mcp.errors` may mention a specific forum.
 - The transport has exactly two entry points: `Http.get_json(path, params=...,
   ttl=...)` for forum JSON and `Http.get_image(url, max_bytes=...)` for media.
   Nothing else opens a request. Topic reads pass `ttl=0`; listings keep the
-  default; categories, tags, and search pass their own TTL.
+  default; the category catalog, the tag band, and search pass their own TTL
+  (600 / 600 / 60 s).
 - Bodies are `raw` Markdown by default (`include_raw=true`) with `to_text(cooked)`
   as the fallback when a payload has no `raw`, then truncated to
   `max_post_chars`. `Post.truncated` is the only signal that the body was cut.

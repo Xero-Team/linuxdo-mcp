@@ -57,11 +57,14 @@ results, update this skill together with the code and state the date.
 
 ## Locked
 
-- One `httpx.AsyncClient` per process, built in the lifespan with
-  `follow_redirects=False`, `HTTP_TIMEOUT`, `HTTP_LIMITS` and `DEFAULT_HEADERS`.
+- One HTTP client per process, built in the lifespan: `httpx.AsyncClient` with
+  `follow_redirects=False`, `HTTP_TIMEOUT`, `HTTP_LIMITS` and `DEFAULT_HEADERS`
+  for a site that only needs the clearance, or a `curl_cffi` session with
+  `allow_redirects=False` for one whose edge judges the TLS fingerprint.
 - Every forum request goes through `Http.get_json`, and `Http._url` refuses any
-  host but `linux.do`. `Http.get_image` is the single exception and is pinned to
-  `*.ldstatic.com` over https; nothing else may open a socket.
+  scheme but https and any host but `site.host`. `Http.get_image` is the single
+  exception and is pinned to that site's `media_hosts` over https; nothing else
+  may open a socket.
 - The credential is a cookie string plus the exact User-Agent that solved the
   challenge. Sending the cookie with a different UA is the classic silent 403.
 - The session file is written atomically, mode `0600`, under
@@ -131,6 +134,7 @@ for a failed challenge.
 | refresh impossible (no display, no Chromium, no Playwright) | `BrowserUnavailableError` naming the exact install command |
 | 401/403 JSON | `AuthRequiredError`; the route wants a login this server does not have |
 | 404/410 | `NotFoundError` quoting the path and "deleted, private, or never existed" |
+| 3xx | `UpstreamError` naming the `Location`; redirects are never followed |
 | 429 / `Retry-After` | `RateLimitedError.retry_after`, default 20s when the header is absent |
 | 502/503/504 | three attempts, `0.5 * 2**n` backoff, then `UpstreamError` with status and path |
 | non-JSON 2xx | `UpstreamError` quoting the content type |

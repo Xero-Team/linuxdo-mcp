@@ -80,18 +80,21 @@ Pagination differs by family and that is the trap:
 - Topic: `post_stream.stream` holds **every** post id in order; the response
   only embeds the first `chunk_size`. Fetch the rest with
   `?post_ids[]=<id>&post_ids[]=<id>` on `/t/{id}.json` or `/t/{id}/posts.json`.
-  Do **not** use `?page=` on the topic route — it redirects.
-- Search: `?page=` works, but results beyond the first page are often thinner;
-  prefer refining `q`.
+  Do **not** use `?page=` on the topic route — it redirects, and the server
+  refuses redirects instead of following them.
+- Search: `page` is 1-based and `0` aliases `1` (verified 2026-12-03 on
+  idcflare, discuss.python.org, and meta.discourse.org: `page=0` and `page=1`
+  return the same first 50 rows, `page=2` the next 50). `more_posts` is null on
+  current Discourse; `more_full_page_results` is what says a page may continue.
+  The server shifts its 0-based cursor and derives `next_page` from a full page.
 
 ## Category and tag reality on linux.do
 
 linux.do's categories are Chinese-named, and the slug is not the display name
 (`开发调优`, `资源荟萃`, `前沿快讯`, `搞七捻三`, `运营反馈`, and others). Never
-hardcode either the id or the slug. `list_categories` is not implemented yet, so
-today the only safe source is `/categories.json` captured into a fixture; once
-the tool exists, resolve a user's Chinese name against `name`/`slug` locally and
-cache the catalog rather than per-call.
+hardcode either the id or the slug: resolve a user's Chinese name against the
+catalog `list_categories` returns (`/categories.json`, flattened across both
+levels and cached ten minutes) rather than reading the fixture.
 
 Trust levels gate visibility and rate limits, so a route that works for a
 logged-in user can `403`/`404` for this anonymous server. Report that as "this
@@ -118,8 +121,11 @@ Mention graph, reactions, and polls are separate structures (`mentioned_users`,
 ## Rate limits and cacheability
 
 Implemented today: listings cached 60 s (`CACHE_TTL`, 64 entries), topic reads
-`ttl=0`, categories designed for 600 s (`CATEGORY_TTL` in `discourse/topics.py`).
-There is no authenticated route, so no per-credential cache question exists yet.
+`ttl=0`, the category catalog and the tag band 600 s (`CATEGORIES_TTL` /
+`TAGS_TTL` in `discourse/categories.py`), search 60 s. A category *listing* is a
+live page and keeps the 60 s listing cache, not the catalog's 600 s: a new topic
+must not stay invisible for ten minutes. There is no authenticated route, so no
+per-credential cache question exists yet.
 Discourse returns 429 on overrun; `http.py` turns it into `RateLimitedError`
 carrying `Retry-After` (default 20 s) and never retries it inline.
 

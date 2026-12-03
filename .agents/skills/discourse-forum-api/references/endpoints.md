@@ -223,6 +223,13 @@ grouped_search_result keys: can_create_topic, category_ids, error, extra,
 `topics[]` are topic hits. `grouped_search_result.term` echoes the query; the
 `more_*` fields are the pagination hints.
 
+Verified 2026-12-03 on idcflare, discuss.python.org, and meta.discourse.org:
+`grouped_search_result.more_posts` is `null` on all three, so it is not a usable
+cursor. `more_full_page_results` is `true` exactly while the page holds 50
+posts. `page` is 1-based and `0` aliases `1`: `page=0` and `page=1` return the
+same first 50 rows, `page=2` the next 50. A cursor is therefore "the page was
+full", shifted by one so `next_page=1` requests upstream page 2.
+
 ## `/u/{username}.json` and `/u/{username}/summary.json`
 
 Both 200 anonymously. Profile is flat; summary adds activity buckets. Neither
@@ -267,6 +274,9 @@ credentials present.
 | `/latest.json?page=2` | 200, empty topics when past the end |
 | `/latest.json?no_definitions=true&page=0` | 200, same as page 0 |
 
+linuxdo-mcp refuses a 3xx rather than following it: a redirect would leave the
+site's allowlist, so the error names the `Location` instead of hopping.
+
 ## linux.do-only facts, verified 2026-12-01
 
 ```text
@@ -297,7 +307,8 @@ GET /t/{id}.json         -> 200, 20-post window; first post may have no `raw`,
 ```
 
 So on idcflare the same `/search.json` route that linux.do gates is usable
-without a credential, and its `page` parameter addresses further pages.
+without a credential. Its `page` is 1-based (`0` aliases `1`), and a full
+50-post page is the only signal that another page may exist.
 
 `/categories.json` on linux.do returns 12 top-level categories with Chinese
 `name` values (`开发调优`, slug `develop`) and no `subcategory_list` in the
@@ -309,9 +320,12 @@ captured payload; the id is what routes need, the slug is cosmetic.
 `by_tag`, and `topic`. `topic` reads a plain window with `ttl=0`; when it is
 given `post_ids` it fetches the header from `/t/{id}.json` and the posts from
 `/t/{id}/posts.json`, because linux.do ignores `post_ids[]` on the topic route.
-Listings keep the default 60 s cache; `category` uses `CATEGORY_TTL = 600`.
-`stream_length` comes from `len(post_stream.stream)` and `chunk_size` from the
-payload, falling back to `len(posts)` when absent.
+Listings keep the default 60 s cache, including a category page; only the
+category catalog and the tag band are cached 600 s. `stream_length` is
+`len(post_stream.stream)` and is null when the payload carries no stream;
+`chunk_size` is `len(posts)` — what this response actually embedded — because a
+`post_ids` read borrows a header whose own chunk size describes a different
+window.
 
 Every listing goes through one `_listing` helper that keeps `more_topics_url`
 verbatim and derives `next_page` from its `page` query value, so the MCP caller
@@ -332,9 +346,15 @@ guess.
 `/summary.json` bucket; the handle is percent-escaped so a name cannot climb
 out of `/u/`, and a 404 there is re-worded as an unknown user rather than as a
 deleted post. `discourse/html.py` converts every `cooked` body through one
-helper.
+helper: `<pre>` becomes a fenced block before the line passes (indentation is the
+code), table rows keep a ` | ` between cells, `<li>` gets `- ` / `1. ` with
+nesting as indentation, and a bare `<blockquote>` gets a `>` marker. Text nodes
+otherwise concatenate with no separator, which is why each of those boundaries is
+inserted explicitly.
 
-There is no `search` module, deliberately: see the login requirement above.
+`discourse/search.py` implements `/search.json` with the joined `posts`/`topics`
+arrays. The `search` tool is registered only when `Site.search` is true (today
+idcflare), because linux.do answers `not_logged_in` to anonymous callers.
 
 ## linux.do-specific facts still unverified
 

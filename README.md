@@ -141,7 +141,10 @@ categories and tags remain the keyword-free way in.
 idcflare does answer search anonymously, so that instance registers `search`: a term
 returns matched posts with `topic_id`, `post_number`, an excerpt as plain text (the
 highlight markup is stripped), the author, and the topic title joined from the same
-response. Pass `next_page` back as `page` to read on; a page holds up to 50 hits.
+response. Pass `next_page` back as `page` to read on; a page holds up to 50 hits, and
+`next_page` appears only while pages keep coming back full. `limit` defaults to 50 —
+the page size — because a smaller first answer would trim the page and withdraw the
+cursor.
 
 Pass a tag's `name` to `browse_topics`. Discourse's slug is for display only: an
 ASCII tag routes by either form, but a Chinese tag's slug is `{id}-tag` and
@@ -156,7 +159,8 @@ confirm.
 `list_categories` flattens both levels, because a topic's `category_id` can name a
 subcategory: its route carries the parent slug
 (`/c/feedback/announcement/49.json`), and a bare `/c/announcement/49.json` only
-redirects.
+redirects. Redirects are reported, not followed: a hop would leave the site's
+allowlist, so a 3xx names its `Location` in the error instead.
 
 Paging is cursor-driven: `browse_topics` returns `next_page`, and passing it back
 as `page` yields the next window (`null` means the listing ended). Page sizes are
@@ -186,6 +190,10 @@ rather than cooked HTML reduced to text: about half the characters on a long pos
 (7,085 vs 15,149 on one measured linux.do post), with tables and link targets
 intact. Discourse omits `raw` for a few posts; those fall back to the HTML path
 automatically, and `include_raw=false` requests the simplified text outright.
+That reduction is not a strip of every tag: a table keeps its cell boundaries
+(`a | b`), a list its markers and nesting (`- `, `1. `), a code block its fences
+and indentation, and a blockquote its `>` marker, so a comparison or a snippet
+still reads as one.
 Discourse's `|WxH` size suffix is dropped from an image's alt text, so a Markdown
 host renders the description instead of `alt|690x350`.
 
