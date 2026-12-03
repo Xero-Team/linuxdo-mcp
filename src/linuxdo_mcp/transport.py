@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import json
 from abc import abstractmethod
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 import httpx
+
+from linuxdo_mcp.errors import UpstreamError
 
 # curl's CURLE_OPERATION_TIMEDOUT. curl_cffi reports every failure as a
 # CurlError subclass, so the code is what distinguishes a timeout from a refusal.
@@ -45,7 +47,7 @@ class Headers(Mapping[str, str]):
     def __getitem__(self, key: str) -> str:
         return self._values[key.lower()]
 
-    def __iter__(self) -> Iterable[str]:
+    def __iter__(self) -> Iterator[str]:
         return iter(self._values)
 
     def __len__(self) -> int:
@@ -91,11 +93,11 @@ class TransportError(Exception):
 
 @runtime_checkable
 class Transport(Protocol):
-    """One HTTP client, reduced to what this server does with it."""
+    """One HTTP client, reduced to what this server does with it.
 
-    @abstractmethod
-    async def get(self, url: str, *, headers: Mapping[str, str]) -> Response:
-        """Fetch one URL completely."""
+    There is one read path, not two: every response is streamed so the caller can
+    stop at its own byte cap instead of buffering whatever upstream sends.
+    """
 
     @abstractmethod
     def stream(
@@ -115,23 +117,16 @@ class HttpxTransport:
     def __init__(self, client: httpx.AsyncClient) -> None:
         self._client = client
 
-    async def get(self, url: str, *, headers: Mapping[str, str]) -> Response:
-        try:
-            response = await self._client.get(url, headers=dict(headers))
-        except httpx.TransportError as exc:
-            raise _httpx_failure(exc) from exc
-        return Response(
-            status_code=response.status_code,
-            headers=Headers(response.headers),
-            content=response.content,
-        )
-
     @asynccontextmanager
     async def stream(self, url: str, *, headers: Mapping[str, str]) -> AsyncIterator[_HttpxStream]:
         try:
             async with self._client.stream("GET", url, headers=dict(headers)) as response:
                 yield _HttpxStream(response)
-        except httpx.TransportError as exc:
+        except httpx.RequestError as exc:
+            # RequestError, not TransportError: a corrupt gzip body raises
+            # DecodingError, which is a sibling of TransportError, and a stray
+            # redirect loop raises TooManyRedirects. Both must leave this layer
+            # as the typed failure http.py knows how to report.
             raise _httpx_failure(exc) from exc
 
 
@@ -171,22 +166,6 @@ class CurlCffiTransport:
         self._impersonate = impersonate
         self._timeout = timeout
 
-    async def get(self, url: str, *, headers: Mapping[str, str]) -> Response:
-        try:
-            response = await self._session.get(
-                url,
-                headers=dict(headers),
-                timeout=self._timeout,
-                impersonate=self._impersonate,
-            )
-        except Exception as exc:
-            raise _curl_failure(exc) from exc
-        return Response(
-            status_code=response.status_code,
-            headers=Headers(response.headers),
-            content=response.content,
-        )
-
     @asynccontextmanager
     async def stream(self, url: str, *, headers: Mapping[str, str]) -> AsyncIterator[_CurlStream]:
         try:
@@ -196,8 +175,17 @@ class CurlCffiTransport:
                 headers=dict(headers),
                 timeout=self._timeout,
                 impersonate=self._impersonate,
+                # curl_cffi follows redirects by default, which would let a
+                # post-supplied media URL hop off the allowlist and would make
+                # this transport behave differently from the httpx one.
+                allow_redirects=False,
             ) as response:
                 yield _CurlStream(response)
+        except UpstreamError:
+            # Raised by the consumer inside the block (a 404 image, a byte cap),
+            # not by curl. Translating it would turn a definitive answer into a
+            # retryable connection failure.
+            raise
         except Exception as exc:
             raise _curl_failure(exc) from exc
 
@@ -245,7 +233,7 @@ def as_transport(client: Transport | httpx.AsyncClient) -> Transport:
     return client
 
 
-def _httpx_failure(exc: httpx.TransportError) -> TransportError:
+def _httpx_failure(exc: httpx.RequestError) -> TransportError:
     return TransportError(
         kind=type(exc).__name__,
         detail=str(exc).strip(),

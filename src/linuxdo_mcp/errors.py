@@ -13,18 +13,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-_SECRET_NAMES = (
-    "cf_clearance",
-    "_forum_session",
-    "_t",
-    "_cfuvid",
-    "User-Api-Key",
-    "User-Api-Client-Id",
-    "Api-Key",
-    "X-CSRF-Token",
-    "Cookie",
-    "Set-Cookie",
-)
 _REDACT_PATTERNS = (
     re.compile(r"(?i)((?:cf_clearance|_forum_session|_t|_cfuvid)=)[^;\s\"']+"),
     re.compile(r"(?i)((?:User-Api-Key|User-Api-Client-Id|Api-Key|X-CSRF-Token)\s*:\s*)[^\s\"']+"),
