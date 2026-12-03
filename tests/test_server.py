@@ -1,12 +1,27 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from typing import TYPE_CHECKING
+
 import pytest
 from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+from linuxdo_mcp import server
 from linuxdo_mcp.errors import NotFoundError
 from linuxdo_mcp.models import ListingPage, TopicSummary
-from linuxdo_mcp.server import _check_tag, _check_topic_window, _tag_not_found, _trim, mcp
+from linuxdo_mcp.server import (
+    _check_tag,
+    _check_topic_window,
+    _tag_not_found,
+    _trim,
+    mcp,
+)
+from linuxdo_mcp.transport import TransportError
 
 TOOLS = {
     "browse_topics",
@@ -172,7 +187,7 @@ async def test_tag_sort_without_a_tag_is_a_tool_error() -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("tag", ["a b", "order:likes", "a/b", "a?b", "a#b"])
+@pytest.mark.parametrize("tag", ["a b", "order:likes", "a/b", "a?b", "a#b", "a%2fb"])
 async def test_a_tag_that_could_reach_another_route_or_term_is_refused(tag: str) -> None:
     async with Client(mcp) as client:
         result = await client.call_tool("browse_topics", {"sort": "filter", "tag": tag})
@@ -222,6 +237,14 @@ def test_trim_that_cuts_nothing_keeps_the_cursor() -> None:
     assert _trim(page, 1).next_page == 1
 
 
+def test_a_not_found_does_not_blame_a_tag_the_request_ignored() -> None:
+    exc = NotFoundError("linux.do returned HTTP 404 for /c/x/1.json: deleted")
+    # A tag passed to sort="latest" never reaches the request, so the hint that
+    # explains a failed tag route would point at the wrong argument.
+    assert "non-ASCII" not in _tag_not_found(None, exc)
+    assert "non-ASCII" in _tag_not_found("公告", exc)
+
+
 @pytest.mark.anyio
 async def test_both_topic_selectors_are_refused_before_any_request() -> None:
     async with Client(mcp) as client:
@@ -234,3 +257,42 @@ async def test_both_topic_selectors_are_refused_before_any_request() -> None:
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+@pytest.mark.anyio
+async def test_doctor_reports_a_transport_it_cannot_open(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    @asynccontextmanager
+    async def broken(site: object) -> AsyncIterator[object]:
+        raise TransportError(kind="CurlCffiUnavailable", detail="no curl_cffi here")
+        yield  # pragma: no cover - the context manager never yields
+
+    # linux.do needs a clearance, and doctor stops before probing when it has none.
+    monkeypatch.setattr(server, "SITE", replace(server.SITE, requires_clearance=False))
+    monkeypatch.setattr(server, "_open_transport", broken)
+    # A missing client is what doctor exists to name; it must not leave as a
+    # traceback, and the caller still needs to know the connection is unverified.
+    assert await server._doctor(refresh=False) is False
+    assert "transport: FAILED" in capsys.readouterr().out
+
+
+def test_a_failed_doctor_exits_nonzero(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Printing FAILED and exiting 0 would let a script treat a broken
+    # connection as healthy.
+    async def broken(*, refresh: bool) -> bool:
+        return False
+
+    monkeypatch.setattr(server, "_doctor", broken)
+    with pytest.raises(SystemExit) as excinfo:
+        server.main(["doctor"])
+    assert excinfo.value.code == 1
+
+
+def test_a_healthy_doctor_returns_instead_of_serving(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def healthy(*, refresh: bool) -> bool:
+        return True
+
+    monkeypatch.setattr(server, "_doctor", healthy)
+    # Falling through to mcp.run() would block this test forever.
+    server.main(["doctor"])

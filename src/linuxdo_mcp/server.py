@@ -53,6 +53,7 @@ from linuxdo_mcp.sites import Site
 from linuxdo_mcp.transport import (
     CurlCffiTransport,
     HttpxTransport,
+    TransportError,
     TransportLike,
     open_curl_cffi,
 )
@@ -245,9 +246,10 @@ REQUEST_TIMEOUT = 30.0
 READONLY = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=True)
 
 # A tag has to survive two carriers: `/tag/{tag}.json` in a path and `tag:{tag}`
-# inside a filter query. Anything that could end a path segment or start another
-# filter term is refused before a request is built.
-_TAG_SLUG = re.compile(r"[^\s:/?#]+")
+# inside a filter query. Anything that could end a path segment, start another
+# filter term, or smuggle one in percent-encoded is refused before a request is
+# built.
+_TAG_SLUG = re.compile(r"[^\s:/?#%]+")
 
 
 @dataclass
@@ -390,6 +392,9 @@ async def browse_topics(
     """
     app = _app(ctx)
     _check_browse_args(sort, category_id, tag)
+    # A tag passed to any other sort is ignored by the request that gets built, so
+    # a 404 must not blame it.
+    requested_tag = tag if sort in {"tag", "filter"} else None
     try:
         listing = await _browse(
             app,
@@ -402,7 +407,7 @@ async def browse_topics(
             page=page,
         )
     except NotFoundError as exc:
-        raise ToolError(_tag_not_found(tag, exc)) from exc
+        raise ToolError(_tag_not_found(requested_tag, exc)) from exc
     except UpstreamError as exc:
         raise _as_tool_error(exc) from exc
     return _trim(listing, limit)
@@ -476,8 +481,8 @@ def _check_tag(tag: str) -> None:
     """A tag is one token: separators or whitespace would reach another route or term."""
     if not _TAG_SLUG.fullmatch(tag):
         raise ToolError(
-            f"{tag!r} is not a tag slug: use the slug from list_tags, without spaces, "
-            "colons, or slashes."
+            f"{tag!r} is not a tag slug: use the name from list_tags, without spaces, "
+            "colons, slashes, or percent-encoding."
         )
 
 
@@ -543,10 +548,10 @@ async def search(
                 "Keep only this many hits from the page; a page holds up to 50 upstream. "
                 "Trimming withdraws `next_page`, because a page cursor cannot resume mid-page, "
                 "and reports how many hits the page held before trimming in `total`. Keep 50 "
-                "while paging."
+                "while paging, which is the default."
             ),
         ),
-    ] = 20,
+    ] = 50,
 ) -> SearchResults:
     """Search {site} posts by keyword and return where each hit lives.
 
@@ -556,8 +561,8 @@ async def search(
     get_topic(topic_id); this tool never returns a whole thread on its own.
 
     Results are relevance-ordered upstream and a page holds up to 50. To page,
-    pass the previous response's `next_page` back as `page`; it is null when the
-    site reports no further matches for this term.
+    pass the previous response's `next_page` back as `page`; it is null once a
+    page comes back short or empty, which is where the results end.
     """
     app = _app(ctx)
     try:
@@ -921,7 +926,9 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     if args.command == "doctor":
-        asyncio.run(_doctor(refresh=args.refresh))
+        # A doctor that printed FAILED but exited 0 would pass silently in a script.
+        if not asyncio.run(_doctor(refresh=args.refresh)):
+            raise SystemExit(1)
         return
 
     if args.transport == "stdio":
@@ -953,33 +960,49 @@ def main(argv: list[str] | None = None) -> None:
         )
 
 
-async def _doctor(*, refresh: bool) -> None:
+async def _doctor(*, refresh: bool) -> bool:
+    """Report how this process reaches the site; False means it could not verify it."""
     session = Session(site=SITE)
-    if refresh:
-        if SITE.requires_clearance:
-            print("opening a browser to solve the Cloudflare challenge…")
+    if refresh and SITE.requires_clearance:
+        print("opening a browser to solve the Cloudflare challenge…")
+        try:
             await session.refresh()
-        else:
-            print(f"{SITE.name} needs no clearance; nothing to refresh.")
+        except UpstreamError as exc:
+            print(f"refresh: FAILED — {describe_error(exc)}")
+            return False
+    elif refresh:
+        print(f"{SITE.name} needs no clearance; nothing to refresh.")
     status = session.status()
     print(json.dumps(status.model_dump(), indent=2, ensure_ascii=False))
     if SITE.requires_clearance and status.mode != "cleared":
-        return
-    async with _open_transport(SITE) as transport:
-        http = Http(transport, session, site=SITE)
-        try:
-            page = await topics_mod.latest(http)
-        except UpstreamError as exc:
-            print(f"edge probe: FAILED — {describe_error(exc)}")
-            if SITE.requires_clearance:
-                print("Run 'linuxdo-mcp doctor --refresh' to solve the challenge again.")
-            return
-        print(f"edge probe: OK — /latest.json returned {len(page.topics)} topics")
-        if not SITE.search:
-            return
-        try:
-            results = await search_mod.search(http, "test")
-        except UpstreamError as exc:
-            print(f"search probe: FAILED — {describe_error(exc)}")
-            return
+        return False
+    return await _probe(session)
+
+
+async def _probe(session: Session) -> bool:
+    """Request one page and, where the site has search, one search; report each."""
+    try:
+        async with _open_transport(SITE) as transport:
+            http = Http(transport, session, site=SITE)
+            try:
+                page = await topics_mod.latest(http)
+            except UpstreamError as exc:
+                print(f"edge probe: FAILED — {describe_error(exc)}")
+                if SITE.requires_clearance:
+                    print("Run 'linuxdo-mcp doctor --refresh' to solve the challenge again.")
+                return False
+            print(f"edge probe: OK — /latest.json returned {len(page.topics)} topics")
+            if not SITE.search:
+                return True
+            try:
+                results = await search_mod.search(http, "test")
+            except UpstreamError as exc:
+                print(f"search probe: FAILED — {describe_error(exc)}")
+                return False
+    except TransportError as exc:
+        # A client that cannot even be created (curl_cffi absent) is exactly what
+        # this command exists to report, so it must not escape as a traceback.
+        print(f"transport: FAILED — {describe_error(exc)}")
+        return False
     print(f"search probe: OK — /search.json returned {len(results.hits)} posts")
+    return True
