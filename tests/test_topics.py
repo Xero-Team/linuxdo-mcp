@@ -246,8 +246,101 @@ async def test_the_post_window_also_asks_for_raw() -> None:
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     wanted = [post["id"] for post in window_payload["post_stream"]["posts"]]
     await topics.topic(Http(client, StubSession()), header["id"], post_ids=wanted)  # type: ignore[arg-type]
-    # Both routes carry the flag: the header for its own bodies, /posts.json for these.
-    assert [params.get("include_raw") for params in seen_params] == ["true", "true"]
+    # Only /posts.json carries the flag: the header's own posts are discarded, so
+    # asking it for raw Markdown would inflate a response nothing reads.
+    assert [params.get("include_raw") for params in seen_params] == [None, "true"]
+
+
+@pytest.mark.anyio
+async def test_a_post_without_a_post_number_stays_null() -> None:
+    payload = topic_payload(1)
+    del payload["post_stream"]["posts"][0]["post_number"]
+    topic = await topics.topic(http_for(payload), 7)
+    # 0 is not a post number; the boundary model must not invent one.
+    assert topic.posts[0].post_number is None
+    assert topic.next_post_number is None
+
+
+@pytest.mark.anyio
+async def test_the_post_window_only_keeps_the_requested_ids() -> None:
+    header = fixture(topic_fixture_path().name)
+    window_payload = fixture(window_fixture_path().name)
+    posts = window_payload["post_stream"]["posts"]
+    assert len(posts) >= 2, "post window fixture is too small"
+    wanted = [posts[0]["id"]]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = window_payload if request.url.path.endswith("/posts.json") else header
+        return httpx.Response(200, json=payload, request=request)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    topic = await topics.topic(
+        Http(client, StubSession()),  # type: ignore[arg-type]
+        header["id"],
+        post_ids=wanted,
+    )
+    # A route that answers with more than was asked for must not leak the extras
+    # into a read the caller described as exact.
+    assert [post.id for post in topic.posts] == wanted
+
+
+@pytest.mark.anyio
+async def test_a_non_numeric_per_page_does_not_fail_the_listing() -> None:
+    payload = {"topic_list": {"topics": [], "per_page": {"unexpected": 1}}}
+    page = await topics.latest(http_for(payload))
+    # Same rule as more_topics_url: a corrupt hint degrades to "unknown".
+    assert page.per_page is None
+
+
+@pytest.mark.anyio
+async def test_a_category_page_is_as_fresh_as_a_latest_page() -> None:
+    raw = fixture(latest_fixture_name())
+    paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        return httpx.Response(200, json=raw, request=request)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    # A zero default ttl makes the live-listing rule visible: a category page that
+    # pinned its own ten-minute ttl would answer the second call from cache.
+    http = Http(client, StubSession(), cache_ttl=0.0)  # type: ignore[arg-type]
+    await topics.category(http, path="develop", category_id=4)
+    await topics.category(http, path="develop", category_id=4)
+    assert paths == ["/c/develop/4.json", "/c/develop/4.json"]
+
+
+@pytest.mark.anyio
+async def test_a_payload_without_counts_reports_null_not_zero() -> None:
+    payload = {
+        "id": 7,
+        "title": "t",
+        "slug": "s",
+        "post_stream": {
+            "posts": [
+                {
+                    "id": 1,
+                    "post_number": 1,
+                    "username": "user1",
+                    "created_at": "2026-12-01T00:00:00.000Z",
+                    "cooked": "<p>a</p>",
+                }
+            ]
+        },
+    }
+    topic = await topics.topic(http_for(payload), 7)
+    assert topic.posts_count is None
+    assert topic.stream_length is None
+    # chunk_size is what this response embedded, so it is always knowable.
+    assert topic.chunk_size == 1
+
+
+@pytest.mark.anyio
+async def test_chunk_size_counts_the_embedded_posts_not_an_upstream_hint() -> None:
+    payload = topic_payload(1, 2)
+    payload["chunk_size"] = 99
+    topic = await topics.topic(http_for(payload), 7)
+    assert topic.chunk_size == 2
 
 
 def window_fixture_path() -> Path:
@@ -368,6 +461,54 @@ def test_to_text_keeps_links_and_images() -> None:
     text = to_text(cooked)
     assert "[标题](https://example.com/a)" in text
     assert "![图](https://e.com/i.png)" in text
+
+
+def test_to_text_keeps_code_indentation_and_language() -> None:
+    cooked = '<p>改这里</p><pre><code class="lang-python">def f():\n    return 1\n</code></pre>'
+    text = to_text(cooked)
+    # The indentation is the code; the generic line passes would strip it.
+    assert "```python" in text
+    assert "    return 1" in text
+
+
+def test_to_text_lengthens_the_fence_around_a_code_sample_that_has_one() -> None:
+    # A post explaining Markdown embeds fences of its own; a three-backtick fence
+    # would end at the sample's first line and split one code block in two.
+    text = to_text("<pre><code>```\ninner\n```</code></pre>")
+    assert text == "````\n```\ninner\n```\n````"
+
+
+def test_to_text_prefixes_every_line_of_a_multi_paragraph_quote() -> None:
+    cooked = (
+        '<aside class="quote"><div class="title">某佬:</div>'
+        "<blockquote><p>第一段</p><p>第二段</p></blockquote></aside>"
+    )
+    text = to_text(cooked)
+    assert "> 某佬: 第一段" in text
+    # Without a marker on the second line, the quotation reads as the quoting
+    # author's own prose.
+    assert "> 第二段" in text
+
+
+def test_to_text_keeps_table_cells_apart() -> None:
+    cooked = "<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table>"
+    # Text nodes concatenate without a separator, so without cell boundaries a
+    # comparison table would arrive as "ab12" and carry no information.
+    assert to_text(cooked) == "a | b\n1 | 2"
+
+
+def test_to_text_marks_list_items_and_nesting() -> None:
+    text = to_text("<ul><li>one</li><li>two<ul><li>deep</li></ul></li></ul>")
+    assert "- one" in text
+    assert "  - deep" in text
+    assert "1. first" in to_text("<ol><li>first</li></ol>")
+
+
+def test_to_text_marks_a_plain_blockquote() -> None:
+    # A Markdown quote renders as a bare blockquote; unmarked, the quoted words
+    # read as the post author's own.
+    text = to_text("<p>before</p><blockquote><p>q1</p><p>q2</p></blockquote>")
+    assert "> q1\n> q2" in text
 
 
 def test_to_text_on_empty_input() -> None:

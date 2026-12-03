@@ -30,12 +30,20 @@ def to_text(cooked: str | None) -> str:
     for tag in _DROP:
         for node in tree.css(tag):
             node.decompose()
+    # Indentation is the code's content, and the line-oriented passes below strip
+    # it, so code blocks are lifted out first and put back as fences _tidy keeps.
+    _fence_code_blocks(tree)
     for quote in tree.css("aside.quote"):
         title = quote.css_first(".title")
         author = (title.text(strip=True) if title is not None else "").rstrip(":：")
         body = quote.css_first("blockquote")
-        inner = to_text(body.html) if body is not None else ""
-        quote.replace_with(f"\n\n> {author}: {inner}\n\n" if author else f"\n\n> {inner}\n\n")
+        inner = to_text(_inner_html(body)) if body is not None else ""
+        quote.replace_with(f"\n\n{_quote_block(author, inner)}\n\n")
+    # A Markdown quote renders as a bare blockquote; without a marker it reads as
+    # the author's own prose. The aside ones are already replaced above.
+    for quote in tree.css("blockquote"):
+        inner = to_text(_inner_html(quote))
+        quote.replace_with(f"\n\n{_quote_block('', inner)}\n\n")
     for lightbox in tree.css("div.lightbox-wrapper"):
         link = lightbox.css_first("a")
         src = link.attrs.get("href") if link is not None else None
@@ -50,8 +58,7 @@ def to_text(cooked: str | None) -> str:
         link.replace_with(f"[{label}]({href})" if href else label)
     for br in tree.css("br"):
         br.replace_with("\n")
-    for block in tree.css("p, li, div, h1, h2, h3, h4, blockquote"):
-        block.insert_after("\n")
+    _mark_blocks(tree)
     text = tree.body.text(separator="", strip=False) if tree.body is not None else tree.text()
     return _tidy(text)
 
@@ -86,6 +93,11 @@ _QUOTE_CLOSE = re.compile(r"\[/quote\]")
 _UPLOAD_LINK = re.compile(r"upload://[^\s)\"']+")
 # Discourse's rendered-size suffix on a raw image: ``![alt|690x350](url)``.
 _IMAGE_SIZE_HINT = re.compile(r"!\[([^\]\n]*?)\|\d+x\d+\]")
+# A fenced-block delimiter: an opening line may carry an info string (```python);
+# the closing one is only backticks, at least as many as the opening run.
+_FENCE_OPEN = re.compile(r"(?P<ticks>`{3,})[^`]*")
+# A rendered list item, whose leading spaces say how deeply it is nested.
+_LIST_ITEM = re.compile(r"(?:[-*+]|\d+\.)\s")
 
 
 def strip_image_size_hints(markdown: str) -> str:
@@ -190,13 +202,118 @@ def _image_alt(image: object) -> str:
     return attrs.get("alt") or ""
 
 
+def _quote_block(author: str, inner: str) -> str:
+    """Prefix every line of a quote, so a multi-paragraph one stays one quotation.
+
+    The speaker shares the first line with the quoted words (``> 某佬: 原话``);
+    later lines carry just the marker, and the text that follows is not mistaken
+    for the quoting author's own prose.
+    """
+    lines = inner.splitlines() or [""]
+    first = f"{author}: {lines[0]}" if author else lines[0]
+    rest = [f"> {line}" if line else ">" for line in lines[1:]]
+    return "\n".join([f"> {first}".rstrip(), *rest])
+
+
+def _mark_blocks(tree: LexborHTMLParser) -> None:
+    """Give each block its own line, and keep the boundaries inside a table or a list.
+
+    ``text`` concatenates text nodes with no separator, so a two-column table would
+    read as ``ab12``: the cell boundary carries the meaning and has to survive.
+    List items get the marker their Markdown equivalent has.
+    """
+    for row in tree.css("tr"):
+        cells = row.css("td, th")
+        for cell in cells[:-1]:
+            cell.insert_after(" | ")
+        row.insert_after("\n")
+    for listing in tree.css("ol, ul"):
+        ordered = getattr(listing, "tag", None) == "ol"
+        indent = "  " * _list_depth(listing)
+        for index, item in enumerate(
+            child for child in listing.iter() if getattr(child, "tag", None) == "li"
+        ):
+            marker = f"{index + 1}. " if ordered else "- "
+            # Each item opens its own line, so text nodes between two items never
+            # run together; the listing closes the last one.
+            item.insert_before(f"\n{indent}{marker}")
+        listing.insert_after("\n\n")
+    for block in tree.css("p, div, h1, h2, h3, h4, h5, h6, blockquote"):
+        block.insert_after("\n")
+
+
+def _inner_html(node: object) -> str:
+    """A node's own children as HTML; ``Node.html`` includes the wrapper itself."""
+    return "".join(getattr(child, "html", None) or "" for child in node.iter(include_text=True))
+
+
+def _list_depth(listing: object) -> int:
+    """How many lists enclose this one, so nesting survives as indentation."""
+    depth = 0
+    node = getattr(listing, "parent", None)
+    while node is not None:
+        if getattr(node, "tag", None) in {"ol", "ul"}:
+            depth += 1
+        node = getattr(node, "parent", None)
+    return depth
+
+
+def _fence_code_blocks(tree: LexborHTMLParser) -> None:
+    """Turn every ``<pre>`` into a fenced block before the line passes run."""
+    for pre in tree.css("pre"):
+        code = pre.css_first("code")
+        language = _code_language(code)
+        body = (code if code is not None else pre).text(separator="", strip=False)
+        body = body.strip(chr(10))
+        fence = _fence(body)
+        pre.replace_with(f"\n\n{fence}{language}\n{body}\n{fence}\n\n")
+
+
+def _fence(body: str) -> str:
+    """A backtick run longer than any in the code, so its own fences stay literal."""
+    longest = max((len(run) for run in re.findall(r"`+", body)), default=0)
+    return "`" * max(3, longest + 1)
+
+
+def _code_language(code: object) -> str:
+    """The language Discourse tagged a fenced block with, if any.
+
+    The parser marks the block ``lang-python`` on the inner ``<code>``; ``auto``
+    means it guessed, which is not a language a Markdown host recognises.
+    """
+    if code is None:
+        return ""
+    classes = (getattr(code, "attrs", None) or {}).get("class") or ""
+    for name in classes.split():
+        if name.startswith("lang-"):
+            language = name.removeprefix("lang-")
+            return "" if language == "auto" else language
+    return ""
+
+
 def _tidy(text: str) -> str:
-    lines = [line.strip() for line in text.splitlines()]
+    lines = text.splitlines()
     collapsed: list[str] = []
+    fence: str | None = None
     blank = False
     for line in lines:
-        if line:
-            collapsed.append(line)
+        stripped = line.strip()
+        if fence is not None:
+            # Inside a fence the indentation is the code, so only trailing
+            # whitespace is dropped, and only a fence as long as the opening one ends it.
+            collapsed.append(line.rstrip())
+            if stripped == fence:
+                fence = None
+            continue
+        opener = _FENCE_OPEN.fullmatch(stripped)
+        if opener is not None:
+            fence = opener.group("ticks")
+            collapsed.append(stripped)
+            blank = False
+        elif stripped:
+            # List markers carry their nesting as leading spaces; everything else
+            # is prose, and the HTML source's own indentation is not content.
+            collapsed.append(line.rstrip() if _LIST_ITEM.match(stripped) else stripped)
             blank = False
         elif not blank and collapsed:
             collapsed.append("")

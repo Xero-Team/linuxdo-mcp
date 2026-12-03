@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 import pytest
 
+from linuxdo_mcp import sites
 from linuxdo_mcp.discourse import users
 from linuxdo_mcp.errors import NotFoundError
 from linuxdo_mcp.http import Http
@@ -30,7 +31,7 @@ def fixture(name: str) -> dict[str, Any]:
     return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
 
-def routed(routes: dict[str, dict[str, Any]]) -> tuple[Http, list[str]]:
+def routed(routes: dict[str, dict[str, Any]], *, site: Any = None) -> tuple[Http, list[str]]:
     """Serve one payload per path, and record the paths actually requested."""
     seen: list[str] = []
 
@@ -43,7 +44,7 @@ def routed(routes: dict[str, dict[str, Any]]) -> tuple[Http, list[str]]:
         return httpx.Response(200, json=payload, request=request)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    return Http(client, StubSession()), seen  # type: ignore[arg-type]
+    return Http(client, StubSession(), site=site), seen  # type: ignore[arg-type]
 
 
 def profile_routes() -> dict[str, dict[str, Any]]:
@@ -99,6 +100,24 @@ async def test_summary_adds_totals_and_recent_topics() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_summary_card_without_posts_count_stays_null() -> None:
+    handle_name = handle()
+    http, _ = routed(
+        {
+            f"/u/{handle_name}.json": fixture("user.json"),
+            f"/u/{handle_name}/summary.json": {
+                "user_summary": {},
+                "topics": [{"id": 9, "title": "t", "created_at": "2026-12-01T00:00:00.000Z"}],
+            },
+        }
+    )
+    user = await users.get(http, handle_name, include_summary=True)
+    assert user.recent_topics is not None
+    # A card that omits the count must not read as a topic with zero replies.
+    assert user.recent_topics[0].posts_count is None
+
+
+@pytest.mark.anyio
 async def test_absent_summary_fields_stay_none_not_zero() -> None:
     handle_name = handle()
     http, _ = routed(
@@ -128,6 +147,17 @@ async def test_unknown_user_is_reported_as_not_found() -> None:
     # The message must talk about users, not about deleted posts.
     assert "No linux.do user named 'nonexistent-user-zzz'" in str(excinfo.value)
     assert "deleted" not in str(excinfo.value)
+
+
+@pytest.mark.anyio
+async def test_the_unknown_user_message_names_the_site_being_read() -> None:
+    http, _ = routed({}, site=sites.IDCFLARE)
+    with pytest.raises(NotFoundError) as excinfo:
+        await users.get(http, "nonexistent-user-zzz")
+    # An error that says linux.do while reading idcflare sends the caller to the
+    # wrong forum.
+    assert "idcflare.com" in str(excinfo.value)
+    assert "linux.do" not in str(excinfo.value)
 
 
 @pytest.mark.anyio

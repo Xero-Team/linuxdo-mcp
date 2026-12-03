@@ -20,6 +20,8 @@ from linuxdo_mcp.models import SearchHit, SearchResults
 if TYPE_CHECKING:
     from linuxdo_mcp.http import Http
 
+# A search page holds 50 posts upstream; the cursor is "was this page full".
+SEARCH_PAGE_SIZE = 50
 # A search result is cheap to re-read but expensive to re-derive, and Discourse
 # treats repeat queries as load worth avoiding; one minute of sharing is enough.
 SEARCH_TTL = 60.0
@@ -31,10 +33,17 @@ async def search(
     *,
     page: int = 0,
 ) -> SearchResults:
-    """Read one page of ``/search.json`` for ``term``."""
+    """Read one page of ``/search.json`` for ``term``.
+
+    This tool's ``page`` is 0-based, but Discourse's is 1-based and treats 0 as
+    1 (verified 2026-12-03: page 0 and page 1 returned the same 50 hits on
+    idcflare, discuss.python.org, and meta.discourse.org, while page 2 returned
+    the next 50). The shift lives here so both sides of the tool keep one
+    definition of a page.
+    """
     payload = await http.get_json(
         "/search.json",
-        params={"q": term, "page": page},
+        params={"q": term, "page": page + 1},
         ttl=SEARCH_TTL,
     )
     _reject_refusal(payload, http.site.name)
@@ -45,12 +54,15 @@ def _reject_refusal(payload: dict[str, Any], site_name: str) -> None:
     """Turn Discourse's error envelope into a typed failure.
 
     A refusal arrives as HTTP 200 with ``error_type`` set, so the status code in
-    the transport layer cannot see it.
+    the transport layer cannot see it. Discourse puts the explanatory sentence in
+    ``errors`` as a list, which must not reach the caller as a Python repr.
     """
     error_type = payload.get("error_type")
     if not error_type:
         return
-    reason = payload.get("error") or payload.get("errors") or error_type
+    reason: Any = payload.get("error") or payload.get("errors") or error_type
+    if isinstance(reason, list):
+        reason = "; ".join(str(part) for part in reason) or error_type
     raise AuthRequiredError(
         f"{site_name} refused this search: {reason}. Keyword search needs a signed-in "
         "account on this site; discovery has to run through categories and tags."
@@ -78,16 +90,29 @@ def _results(
 
 
 def _next_page(payload: dict[str, Any], page: int) -> int | None:
-    """Discourse reports the rest as post ids rather than a page cursor."""
+    """Decide whether another page exists from what Discourse actually sends.
+
+    ``grouped_search_result.more_posts`` is empty on current Discourse (verified
+    2026-12-03 on idcflare, discuss.python.org, and meta.discourse.org); the
+    signal is ``more_full_page_results``, which is true exactly while the page
+    holds its 50 posts. A page with no posts always ends the walk, so an
+    exactly-full last page costs one empty request instead of paging forever.
+    """
+    hits = payload.get("posts") or []
+    if not hits:
+        return None
     grouped = payload.get("grouped_search_result") or {}
-    return page + 1 if grouped.get("more_posts") else None
+    full = grouped.get("more_full_page_results")
+    if full is None:
+        full = len(hits) >= SEARCH_PAGE_SIZE
+    return page + 1 if grouped.get("more_posts") or full else None
 
 
 def _hit(post: dict[str, Any], titles: dict[Any, str]) -> SearchHit:
     topic_id = post.get("topic_id")
     return SearchHit(
         post_id=post["id"],
-        topic_id=topic_id or 0,
+        topic_id=topic_id if isinstance(topic_id, int) else None,
         post_number=post.get("post_number"),
         topic_title=titles.get(topic_id) or None,
         # The highlight span is markup, not content; `to_text` drops it and keeps

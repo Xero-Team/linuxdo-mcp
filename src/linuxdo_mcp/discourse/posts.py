@@ -38,7 +38,15 @@ async def window(
         params["include_raw"] = "true"
     payload = await http.get_json(f"/t/{topic_id}/posts.json", params=params, ttl=0.0)
     raw_posts = (payload.get("post_stream") or {}).get("posts") or []
-    return [as_post(item, include_raw=include_raw, max_chars=max_chars) for item in raw_posts]
+    # The route is documented to honour post_ids[], but this window is the only
+    # place that assumption is visible to a caller: anything else upstream sends
+    # is not one of the posts they asked to read.
+    wanted = set(post_ids)
+    return [
+        as_post(item, include_raw=include_raw, max_chars=max_chars)
+        for item in raw_posts
+        if isinstance(item, dict) and item.get("id") in wanted
+    ]
 
 
 async def one(
@@ -73,7 +81,7 @@ def as_post(
     action_code = raw.get("action_code")
     return Post(
         id=raw["id"],
-        post_number=raw.get("post_number") or 0,
+        post_number=raw.get("post_number"),
         username=raw.get("username") or "",
         created_at=raw.get("created_at") or "",
         action_code=action_code if isinstance(action_code, str) and action_code else None,

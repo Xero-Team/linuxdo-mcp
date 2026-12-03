@@ -1,3 +1,10 @@
+"""Every model that crosses the MCP boundary, plus the field each one promises.
+
+A field is present here only when upstream actually sends it; an absent upstream
+value is ``None`` (or an empty list) with a description saying so, never a derived
+number that a caller could mistake for data.
+"""
+
 from __future__ import annotations
 
 from typing import Literal
@@ -39,8 +46,9 @@ class SessionStatus(BaseModel):
     stale: bool = Field(
         default=False,
         description=(
-            "True when the stored clearance is older than 30 days. Reads may still work; the "
-            "transport keeps replaying it until the forum actually challenges, then refreshes."
+            "True when the stored clearance is older than 30 days, or was stored without a "
+            "timestamp. Reads may still work; the transport keeps replaying it until the "
+            "forum actually challenges, then refreshes."
         ),
     )
     browser_available: bool = Field(
@@ -82,7 +90,13 @@ class TopicSummary(BaseModel):
         )
     )
     category_id: int | None = Field(default=None, description="Discourse category id.")
-    posts_count: int = Field(description="Reply count including the original post.")
+    posts_count: int | None = Field(
+        default=None,
+        description=(
+            "Reply count including the original post; null when Discourse omitted it. A "
+            "summary card can be sparser than a listing row."
+        ),
+    )
     reply_count: int | None = Field(
         default=None,
         description=(
@@ -155,7 +169,7 @@ class ListingPage(BaseModel):
 
 
 class Category(BaseModel):
-    """One Discord category: the id and slug every other call needs."""
+    """One Discourse category: the id and slug every other call needs."""
 
     id: int = Field(description="Category id; pass it to browse_topics(category_id=).")
     name: str = Field(description="Display name, usually Chinese on this forum (开发调优).")
@@ -249,11 +263,12 @@ class Post(BaseModel):
     """One post inside a topic, as text a caller can read and quote."""
 
     id: int = Field(description="Post id; pass it to get_post.")
-    post_number: int = Field(
+    post_number: int | None = Field(
+        default=None,
         description=(
-            "1-based position in the topic. Deleted posts leave gaps, so a window's "
-            "numbers need not be contiguous."
-        )
+            "1-based position in the topic; null when Discourse omitted it. Deleted posts "
+            "leave gaps, so a window's numbers need not be contiguous."
+        ),
     )
     username: str = Field(description="Author username.")
     created_at: str = Field(description="ISO 8601 creation timestamp.")
@@ -357,7 +372,13 @@ class Topic(BaseModel):
             "sort=filter. Empty means the topic carries no tags."
         ),
     )
-    posts_count: int = Field(description="Total posts in the topic.")
+    posts_count: int | None = Field(
+        default=None,
+        description=(
+            "Total posts in the topic; null when the payload omitted it. Deleted posts leave "
+            "holes, so this can be lower than highest_post_number."
+        ),
+    )
     highest_post_number: int | None = Field(
         default=None,
         description=(
@@ -368,12 +389,13 @@ class Topic(BaseModel):
     )
     created_at: str = Field(description="ISO 8601 creation timestamp.")
     chunk_size: int = Field(description="How many posts this response embedded.")
-    stream_length: int = Field(
+    stream_length: int | None = Field(
+        default=None,
         description=(
             "Post ids in the topic's full stream, including slots for deleted posts; it can "
             "differ from posts_count by a few. Compare with highest_post_number, not this, "
-            "to tell whether more calls remain."
-        )
+            "to tell whether more calls remain. Null when the response carried no stream."
+        ),
     )
     posts: list[Post] = Field(description="Embedded posts, in topic order.")
     next_post_number: int | None = Field(
@@ -390,7 +412,13 @@ class SearchHit(BaseModel):
     """One post a keyword search matched, with where it lives."""
 
     post_id: int = Field(description="Post id; pass it to get_post together with topic_id.")
-    topic_id: int = Field(description="Topic the post belongs to; pass it to get_topic.")
+    topic_id: int | None = Field(
+        default=None,
+        description=(
+            "Topic the post belongs to; pass it to get_topic. Null when the payload omitted "
+            "it, which also means there is no title to join and the hit cannot be read."
+        ),
+    )
     post_number: int | None = Field(
         default=None, description="Position in that topic, when the result carried it."
     )
@@ -427,7 +455,8 @@ class SearchResults(BaseModel):
     next_page: int | None = Field(
         default=None,
         description=(
-            "Pass back as `page` to read the next window; null when Discourse reports no "
-            "further matches for this term."
+            "Pass back as `page` to read the next window. Null when the page was not "
+            "full or held no hits, which is how the results end; an exactly-full last "
+            "page costs one empty request rather than a cursor that never ends."
         ),
     )

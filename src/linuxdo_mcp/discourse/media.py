@@ -71,10 +71,12 @@ async def fetch(
     between the original and the render Discourse shows inline; an original over
     the cap falls back to the render rather than failing outright.
     """
-    post = await posts.one(http, topic_id, post_id)
+    # Only `cooked` is needed to find the images; asking for `raw` would add the
+    # author's Markdown to a response whose body is thrown away.
+    post = await posts.one(http, topic_id, post_id, include_raw=False)
     if not post.images:
         raise NotFoundError(f"Post {post_id} in topic {topic_id} embeds no images.")
-    if index >= len(post.images):
+    if not 0 <= index < len(post.images):
         raise NotFoundError(
             f"Post {post_id} has {len(post.images)} images; index {index} is out of range."
         )

@@ -12,8 +12,6 @@ from linuxdo_mcp.models import ListingPage, Post, Topic, TopicSummary
 if TYPE_CHECKING:
     from linuxdo_mcp.http import Http
 
-LISTING_TTL = 60.0
-CATEGORY_TTL = 600.0
 # Discourse's "hot" is the daily top score, not a velocity or controversy metric.
 HOT_PERIOD = "daily"
 
@@ -91,7 +89,9 @@ async def category(
     params: dict[str, Any] = {"page": page}
     if order:
         params["order"] = order
-    payload = await http.get_json(f"/c/{path}/{category_id}.json", params=params, ttl=CATEGORY_TTL)
+    # A category page is a live listing, not the catalog: it must refresh like
+    # /latest.json does, or a new topic stays invisible for ten minutes.
+    payload = await http.get_json(f"/c/{path}/{category_id}.json", params=params)
     return _listing(payload)
 
 
@@ -117,7 +117,9 @@ async def topic(
     the header still comes from the topic route.
     """
     if post_ids:
-        header = await http.get_json(f"/t/{topic_id}.json", params=_raw_param(include_raw), ttl=0.0)
+        # The header's own posts are discarded, so asking it for raw Markdown
+        # would only add bytes to a response nothing reads.
+        header = await http.get_json(f"/t/{topic_id}.json", ttl=0.0)
         posts = await window(http, topic_id, post_ids, include_raw=include_raw, max_chars=max_chars)
         if not posts:
             raise NotFoundError(
@@ -146,11 +148,12 @@ def _listing(payload: dict[str, Any]) -> ListingPage:
     more_topics_url = topic_list.get("more_topics_url")
     if not isinstance(more_topics_url, str):
         more_topics_url = None
+    per_page = topic_list.get("per_page")
     return ListingPage(
         topics=[_summary(item) for item in raw],
         more_topics_url=more_topics_url,
         next_page=_next_page(more_topics_url),
-        per_page=topic_list.get("per_page"),
+        per_page=per_page if isinstance(per_page, int) else None,
     )
 
 
@@ -184,12 +187,13 @@ def _tag_names(raw_tags: Any) -> list[str]:
 
 
 def _summary(raw: dict[str, Any]) -> TopicSummary:
+    posts_count = raw.get("posts_count")
     return TopicSummary(
         id=raw["id"],
         title=raw.get("title") or raw.get("fancy_title") or "",
         slug=raw.get("slug") or "",
         category_id=raw.get("category_id"),
-        posts_count=raw.get("posts_count") or 0,
+        posts_count=posts_count if isinstance(posts_count, int) else None,
         reply_count=raw.get("reply_count"),
         pinned=bool(raw.get("pinned")),
         views=raw.get("views"),
@@ -214,23 +218,26 @@ def _topic(
         if posts is None
         else posts
     )
+    posts_count = payload.get("posts_count")
+    stream_ids = stream.get("stream")
     return Topic(
         id=payload["id"],
         title=payload.get("title") or "",
         slug=payload.get("slug") or "",
         category_id=payload.get("category_id"),
         tags=_tag_names(payload.get("tags")),
-        posts_count=payload.get("posts_count") or len(raw_posts),
+        posts_count=posts_count if isinstance(posts_count, int) else None,
         highest_post_number=payload.get("highest_post_number"),
         created_at=payload.get("created_at") or "",
-        # A post_ids read embeds only the requested posts, so the header's own
-        # chunk_size (its head window) would overstate what this response carries.
-        chunk_size=len(mapped)
-        if posts is not None
-        else (payload.get("chunk_size") or len(raw_posts)),
-        stream_length=len(stream.get("stream") or raw_posts),
+        # This is what the response actually carries, which for a post_ids read is
+        # only the requested posts, not the header's head window.
+        chunk_size=len(mapped),
+        stream_length=len(stream_ids) if isinstance(stream_ids, list) else None,
         posts=mapped,
-        next_post_number=_next_post_number(payload, [post.post_number for post in mapped]),
+        next_post_number=_next_post_number(
+            payload,
+            [post.post_number for post in mapped if post.post_number is not None],
+        ),
     )
 
 

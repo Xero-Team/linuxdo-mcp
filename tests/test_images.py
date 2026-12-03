@@ -125,6 +125,7 @@ async def test_the_clearance_cookie_never_reaches_the_cdn() -> None:
         "https://evil.example/a.png",
         "https://ldstatic.com.evil.example/a.png",
         "https://not-ldstatic.com/a.png",
+        "https://cdn3.ldstatic.com:8443/a.png",
     ],
 )
 async def test_only_the_media_cdn_over_https_is_fetchable(url: str) -> None:
@@ -164,6 +165,16 @@ async def test_a_non_image_body_is_refused() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_content_type_without_a_subtype_is_refused() -> None:
+    # ``image/`` alone names no format, and the tool wraps the subtype in an MCP
+    # image block, so accepting it would hand the client an unrenderable payload.
+    http = http_for(lambda request: file(b"x", "image/"))
+    with pytest.raises(UpstreamError) as excinfo:
+        await http.get_image(FULL, max_bytes=1024)
+    assert "not an image" in str(excinfo.value)
+
+
+@pytest.mark.anyio
 async def test_a_missing_file_is_a_not_found() -> None:
     http = http_for(lambda request: httpx.Response(404, request=request))
     with pytest.raises(NotFoundError):
@@ -194,7 +205,7 @@ async def test_the_tool_reads_the_image_the_post_lists() -> None:
         f"/t/{TOPIC}/posts.json",
         urlparse(FULL).path,
     ]
-    assert parse_qs(urlparse(seen[0]).query) == {"post_ids[]": ["99"], "include_raw": ["true"]}
+    assert parse_qs(urlparse(seen[0]).query) == {"post_ids[]": ["99"]}
 
 
 @pytest.mark.anyio
@@ -241,6 +252,16 @@ async def test_an_index_past_the_end_names_what_the_post_has() -> None:
     with pytest.raises(NotFoundError) as excinfo:
         await media.fetch(http, TOPIC, POST, index=3)
     assert "has 1 images" in str(excinfo.value)
+
+
+@pytest.mark.anyio
+async def test_a_negative_index_is_refused_instead_of_wrapping() -> None:
+    # Only the tool schema enforces ge=0; a direct caller passing -1 would
+    # otherwise silently get the last image.
+    http, _ = routed(full=file())
+    with pytest.raises(NotFoundError) as excinfo:
+        await media.fetch(http, TOPIC, POST, index=-1)
+    assert "out of range" in str(excinfo.value)
 
 
 @pytest.mark.anyio

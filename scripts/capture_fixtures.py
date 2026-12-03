@@ -55,7 +55,7 @@ async def main() -> None:
         # A one-post topic would make the window-cursor tests vacuous, so take the
         # first row that actually has a second page of posts.
         topic_id = next(
-            (topic.id for topic in listing.topics if topic.posts_count > 20),
+            (topic.id for topic in listing.topics if (topic.posts_count or 0) > 20),
             listing.topics[0].id,
         )
         # The topic pair is captured together and replaced together: two pairs would

@@ -23,8 +23,8 @@ async def get(http: Http, username: str, *, include_summary: bool = False) -> Us
         # The transport's 404 text is worded for posts; a handle typo needs its own.
         # `from None` keeps that original text out of the rendered tool error.
         raise NotFoundError(
-            f"No linux.do user named {username!r}: usernames are login names, not display "
-            "names, and a profile can also be hidden from anonymous callers."
+            f"No {http.site.name} user named {username!r}: usernames are login names, not "
+            "display names, and a profile can also be hidden from anonymous callers."
         ) from None
     user = _user(payload.get("user") or {})
     if not include_summary:
@@ -70,12 +70,13 @@ def _summary(raw: dict[str, Any]) -> UserSummary:
 
 def _topic(raw: dict[str, Any]) -> TopicSummary:
     """Summary topic cards carry fewer fields than a listing row."""
+    posts_count = raw.get("posts_count")
     return TopicSummary(
         id=raw["id"],
         title=raw.get("title") or raw.get("fancy_title") or "",
         slug=raw.get("slug") or "",
         category_id=raw.get("category_id"),
-        posts_count=raw.get("posts_count") or 0,
+        posts_count=posts_count if isinstance(posts_count, int) else None,
         like_count=raw.get("like_count"),
         created_at=raw.get("created_at") or "",
     )
