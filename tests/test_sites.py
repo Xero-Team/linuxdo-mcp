@@ -71,6 +71,40 @@ def test_no_selection_falls_back_to_linux_do(monkeypatch: pytest.MonkeyPatch) ->
     assert sites.resolve() is sites.DEFAULT
 
 
+# The CLI writes --site to LINUXDO_SITE before importing server, because that module
+# resolves the site and freezes it into the tool surface. Only a fresh process sees
+# that ordering, so this runs one.
+_CLI_SITE = """
+import sys
+from linuxdo_mcp import cli
+
+try:
+    cli.main(["--site", "idcflare", "status", "--json"])
+except SystemExit:
+    pass
+
+from linuxdo_mcp import server
+
+sys.stderr.write(server.SITE.key)
+"""
+
+
+def test_the_site_flag_reaches_the_server_in_a_fresh_process() -> None:
+    env = {**os.environ, "PYTHONPATH": str(REPO / "src")}
+    env.pop(sites.SITE_ENV, None)
+    completed = subprocess.run(  # noqa: S603 - a fixed script, not caller input
+        [sys.executable, "-c", _CLI_SITE],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert json.loads(completed.stdout)["site"] == "idcflare"
+    assert completed.stderr.strip() == "idcflare"
+
+
 def test_an_unknown_site_names_the_alternatives() -> None:
     with pytest.raises(ValueError, match="idcflare, linuxdo"):
         sites.get("example")

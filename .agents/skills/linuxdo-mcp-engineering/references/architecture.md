@@ -16,7 +16,8 @@ linuxdo-mcp/
 │   ├── version.py
 │   ├── sites.py              # Site registry: base URL, media hosts, transport, features
 │   ├── transport.py          # HttpxTransport / CurlCffiTransport behind one interface
-│   ├── server.py             # MCPServer, tools, CLI incl. doctor, lifespan
+│   ├── cli.py                # Typer app: --site, serve, doctor, status, version
+│   ├── server.py             # MCPServer, tools, open_transport, lifespan
 │   ├── models.py             # SessionStatus, TopicSummary, ListingPage, Post, Topic, SearchResults
 │   ├── errors.py             # typed failures + redact/fingerprint/describe_error
 │   ├── http.py               # Http: allowlist, retry, cache, challenge handshake
@@ -41,6 +42,12 @@ tool is described; `server.py` builds titles and descriptions from it, so the
 schema a model reads always matches the requests the process sends. Adding a
 forum is a `Site` entry plus a fixture, not a second code path.
 
+The command line offers `--site KEY`, which wins over `LINUXDO_SITE`. `cli.py`
+writes it back to the environment inside the callback, before anything imports
+`server.py`; that is why `linuxdo_mcp/__init__.py` exports `mcp` lazily and why
+`cli.py` imports the MCP module inside the command body. A site chosen after
+`server.py` is imported cannot change the surface it already registered.
+
 Two sites exist today:
 
 | key | transport | clearance | `search` tool |
@@ -50,14 +57,19 @@ Two sites exist today:
 
 ## Layer direction
 
-`server.py` → `discourse/*` → `http.py` → `transport.py` → `sites.py`; `session.py` /
-`browser.py` sit behind `http.py` for the clearance handshake. `errors.py` and
-`models.py` are shared by all of them. Nothing calls upward.
+`cli.py` → `server.py` → `discourse/*` → `http.py` → `transport.py` → `sites.py`;
+`session.py` / `browser.py` sit behind `http.py` for the clearance handshake.
+`errors.py` and `models.py` are shared by all of them. Nothing calls upward:
+`server.py` never imports `cli.py`.
 
+- `cli.py` owns the command line: the Typer app, `--site`, `serve`, `doctor`,
+  `status`, `version`, the probe `doctor` runs, and the allowlist defaults
+  `_transport_security` builds. Command bodies are synchronous because Typer does
+  not await coroutines; async work goes through `asyncio.run`.
 - `server.py` owns the MCP surface: `@_tool(...)` (a thin wrapper over
   `mcp.tool` that renders the docstring for the selected site),
-  `Annotated[..., Field(...)]`, `ToolAnnotations`, lifespan, CLI, `_as_tool_error`
-  and the `doctor` command. It builds no URL and parses no HTML.
+  `Annotated[..., Field(...)]`, `ToolAnnotations`, lifespan, `open_transport`,
+  and `_as_tool_error`. It builds no URL and parses no HTML.
 - `sites.py` owns the registry and `media_host_allowed`; no other module hardcodes
   a hostname, and error messages interpolate `site.name`.
 - `transport.py` owns the two HTTP clients and translates each library's failures
@@ -104,7 +116,7 @@ Two sites exist today:
 | `list_categories` | `/categories.json` | cached 600 s, feeds `browse_topics(sort="category")` |
 | `list_tags` | `/tags.json` | cached 600 s, feeds `sort="tag"` and `sort="filter"` |
 | `session_status` | local state | site, transport, fingerprint and age, never the cookie |
-| `doctor` (CLI, not a tool) | probe `/latest.json` (and `/search.json` on idcflare) | state JSON plus `edge probe` / `search probe` |
+| `doctor` (CLI, not a tool; `cli.py`) | probe `/latest.json` (and `/search.json` on idcflare) | state lines or `--json`, then `edge probe` / `search probe` |
 
 `/search.json` answers `not_logged_in` for anonymous callers on linux.do, so that
 site registers no `search` tool. idcflare answers the same route with 50 posts and

@@ -8,10 +8,7 @@ never disagree about which forum is in play.
 
 from __future__ import annotations
 
-import argparse
-import asyncio
 import inspect
-import json
 import logging
 import re
 from collections.abc import AsyncIterator, Callable
@@ -23,7 +20,6 @@ import httpx
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context, Image
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import TextContent, ToolAnnotations
 from pydantic import Field
 
@@ -36,7 +32,7 @@ from linuxdo_mcp.discourse import (
     topics as topics_mod,
     users as users_mod,
 )
-from linuxdo_mcp.errors import NotFoundError, UpstreamError, describe_error, describe_tool_error
+from linuxdo_mcp.errors import NotFoundError, UpstreamError, describe_tool_error
 from linuxdo_mcp.http import DEFAULT_HEADERS, Http
 from linuxdo_mcp.models import (
     CategoryCatalog,
@@ -53,7 +49,6 @@ from linuxdo_mcp.sites import Site
 from linuxdo_mcp.transport import (
     CurlCffiTransport,
     HttpxTransport,
-    TransportError,
     TransportLike,
     open_curl_cffi,
 )
@@ -259,7 +254,7 @@ class AppContext:
 
 
 @asynccontextmanager
-async def _open_transport(site: Site) -> AsyncIterator[TransportLike]:
+async def open_transport(site: Site) -> AsyncIterator[TransportLike]:
     """Open the client this site needs, and nothing else.
 
     A site whose edge judges the TLS fingerprint gets ``curl_cffi`` because
@@ -282,7 +277,7 @@ async def _open_transport(site: Site) -> AsyncIterator[TransportLike]:
 @asynccontextmanager
 async def app_lifespan(server: MCPServer) -> AsyncIterator[AppContext]:
     session = Session(site=SITE)
-    async with _open_transport(SITE) as transport:
+    async with open_transport(SITE) as transport:
         yield AppContext(http=Http(transport, session, site=SITE), session=session)
 
 
@@ -885,124 +880,3 @@ def session_status(ctx: Context[AppContext]) -> SessionStatus:
     {session_note}
     """
     return _app(ctx).session.status()
-
-
-def main(argv: list[str] | None = None) -> None:
-    logging.basicConfig(level=logging.INFO)
-    parser = argparse.ArgumentParser(prog="linuxdo-mcp")
-    parser.add_argument(
-        "--transport",
-        choices=("stdio", "streamable-http"),
-        default="stdio",
-        help="MCP transport. stdio for local hosts; streamable-http for remote deploy.",
-    )
-    parser.add_argument("--host", default="127.0.0.1", help="Bind host for HTTP transports.")
-    parser.add_argument("--port", type=int, default=8000, help="Bind port for HTTP transports.")
-    parser.add_argument(
-        "--allowed-host",
-        action="append",
-        default=[],
-        metavar="HOST[:PORT]",
-        help="Allowed incoming Host header for Streamable HTTP. Repeat for each trusted host.",
-    )
-    parser.add_argument(
-        "--allowed-origin",
-        action="append",
-        default=[],
-        metavar="ORIGIN",
-        help="Allowed browser Origin for streamable HTTP. Repeat for each trusted origin.",
-    )
-    sub = parser.add_subparsers(dest="command")
-    doctor = sub.add_parser("doctor", help=f"Inspect the {SITE.name} connection.")
-    doctor.add_argument(
-        "--refresh",
-        action="store_true",
-        help=(
-            "Open the browser once and replace the stored clearance."
-            if SITE.requires_clearance
-            else f"{SITE.name} needs no clearance; this flag does nothing here."
-        ),
-    )
-    args = parser.parse_args(argv)
-
-    if args.command == "doctor":
-        # A doctor that printed FAILED but exited 0 would pass silently in a script.
-        if not asyncio.run(_doctor(refresh=args.refresh)):
-            raise SystemExit(1)
-        return
-
-    if args.transport == "stdio":
-        mcp.run()
-    elif args.transport == "streamable-http":
-        local_bind = args.host in {"127.0.0.1", "localhost", "::1"}
-        if not local_bind and not args.allowed_host:
-            parser.error("--allowed-host is required when --host is not a loopback address")
-        if not local_bind and not args.allowed_origin:
-            parser.error("--allowed-origin is required when --host is not a loopback address")
-        default_hosts = {
-            "127.0.0.1": [f"127.0.0.1:{args.port}", f"localhost:{args.port}"],
-            "localhost": [f"localhost:{args.port}", f"127.0.0.1:{args.port}"],
-            "::1": [f"[::1]:{args.port}"],
-        }
-        default_origins = {
-            "127.0.0.1": [f"http://127.0.0.1:{args.port}", f"http://localhost:{args.port}"],
-            "localhost": [f"http://localhost:{args.port}", f"http://127.0.0.1:{args.port}"],
-            "::1": [f"http://[::1]:{args.port}"],
-        }
-        mcp.run(
-            transport=args.transport,
-            host=args.host,
-            port=args.port,
-            transport_security=TransportSecuritySettings(
-                allowed_hosts=args.allowed_host or default_hosts[args.host],
-                allowed_origins=args.allowed_origin or default_origins[args.host],
-            ),
-        )
-
-
-async def _doctor(*, refresh: bool) -> bool:
-    """Report how this process reaches the site; False means it could not verify it."""
-    session = Session(site=SITE)
-    if refresh and SITE.requires_clearance:
-        print("opening a browser to solve the Cloudflare challenge…")
-        try:
-            await session.refresh()
-        except UpstreamError as exc:
-            print(f"refresh: FAILED — {describe_error(exc)}")
-            return False
-    elif refresh:
-        print(f"{SITE.name} needs no clearance; nothing to refresh.")
-    status = session.status()
-    print(json.dumps(status.model_dump(), indent=2, ensure_ascii=False))
-    if SITE.requires_clearance and status.mode != "cleared":
-        return False
-    return await _probe(session)
-
-
-async def _probe(session: Session) -> bool:
-    """Request one page and, where the site has search, one search; report each."""
-    try:
-        async with _open_transport(SITE) as transport:
-            http = Http(transport, session, site=SITE)
-            try:
-                page = await topics_mod.latest(http)
-            except UpstreamError as exc:
-                print(f"edge probe: FAILED — {describe_error(exc)}")
-                if SITE.requires_clearance:
-                    print("Run 'linuxdo-mcp doctor --refresh' to solve the challenge again.")
-                return False
-            print(f"edge probe: OK — /latest.json returned {len(page.topics)} topics")
-            if not SITE.search:
-                return True
-            try:
-                results = await search_mod.search(http, "test")
-            except UpstreamError as exc:
-                print(f"search probe: FAILED — {describe_error(exc)}")
-                return False
-    except TransportError as exc:
-        # A client that cannot even be created (curl_cffi absent) is exactly what
-        # this command exists to report, so it must not escape as a traceback.
-        print(f"transport: FAILED — {describe_error(exc)}")
-        return False
-    print(f"search probe: OK — /search.json returned {len(results.hits)} posts")
-    return True

@@ -1,6 +1,6 @@
 [project]
 name = "linuxdo-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "MCP server for reading and searching linux.do"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -14,6 +14,9 @@ dependencies = [
     "curl-cffi>=0.11",
     "pydantic>=2",
     "selectolax>=1.0",
+    # The CLI imports typer directly; mcp[cli] would otherwise supply it only as a
+    # transitive dependency of the MCP SDK.
+    "typer>=0.29,<1",
 ]
 
 [project.optional-dependencies]
@@ -27,7 +30,7 @@ Repository = "https://github.com/Xero-Team/linuxdo-mcp"
 Issues = "https://github.com/Xero-Team/linuxdo-mcp/issues"
 
 [project.scripts]
-linuxdo-mcp = "linuxdo_mcp.server:main"
+linuxdo-mcp = "linuxdo_mcp.cli:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -111,6 +114,11 @@ combine-as-imports = true
 "src/linuxdo_mcp/browser.py" = ["ASYNC109", "ASYNC240", "PLC0415"]
 # curl_cffi is a C extension only one site needs, so it is imported on demand.
 "src/linuxdo_mcp/transport.py" = ["PLC0415"]
+# server.py resolves the site when it is imported, so --site has to reach the
+# environment first; the CLI imports the MCP module inside the command body.
+"src/linuxdo_mcp/cli.py" = ["PLC0415"]
+# The same deferred import keeps `from linuxdo_mcp import mcp` from freezing the site.
+"src/linuxdo_mcp/__init__.py" = ["PLC0415"]
 # MCP evaluates tool and middleware annotations at runtime, so those imports stay live.
 "src/linuxdo_mcp/server.py" = ["PLR0915", "PLR0917", "TC001", "TC002", "TC003"]
 # Upstream Discourse payloads are untyped JSON until each area module validates them.

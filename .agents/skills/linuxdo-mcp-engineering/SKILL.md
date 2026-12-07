@@ -33,16 +33,18 @@ guessing a field name.
 ## Locked
 
 - Python 3.14+, uv for environments, `src/linuxdo_mcp/` layout, `hatchling`,
-  console script `linuxdo-mcp = linuxdo_mcp.server:main`.
+  console script `linuxdo-mcp = linuxdo_mcp.cli:main`.
 - `mcp[cli]>=2.2,<3` and the `MCPServer` class (`from mcp.server import MCPServer`).
-  Not the legacy low-level `Server`, not a hand-rolled JSON-RPC loop.
+  Not the legacy low-level `Server`, not a hand-rolled JSON-RPC loop. The CLI is
+  Typer (`linuxdo_mcp/cli.py`), and typer is a declared dependency because the CLI
+  imports it directly.
 - `httpx.AsyncClient` created once in the lifespan; no per-call clients, no
   `requests`, no blocking I/O inside a tool.
 - Read-only, anonymous. The current surface is `browse_topics`, `list_categories`,
   `list_tags`, `get_topic`, `get_post`, `get_post_image`, `get_user`,
   `session_status`. No login, no API key, no write tool. Adding a credential or a
   mutation is a product decision that starts in `linuxdo-transport`, not a flag
-  smuggled into `main()`.
+  smuggled into `cli.py`.
 - Never invent an upstream field. If Discourse does not return it, derive it in
   one named helper and say so in the field description.
 - Cursors are derived, not assumed: listings carry `next_page` from
@@ -62,12 +64,19 @@ guessing a field name.
 
 ## Layering
 
-One direction only: `server.py` → `discourse/*` → `http.py` → `session.py` /
-`browser.py`, with `errors.py` and `models.py` shared.
+One direction only: `cli.py` → `server.py` → `discourse/*` → `http.py` →
+`session.py` / `browser.py`, with `errors.py` and `models.py` shared.
 
+- `cli.py` owns the command line: the Typer app, `--site`, `serve`, `doctor`,
+  `status`, `version`, the probe those last two share, and `_transport_security`.
+  It never builds a request or parses a payload. Two ordering facts live there:
+  `--site` is written to `LINUXDO_SITE` before `server.py` is imported, because
+  that module resolves the site at import time; and command bodies are synchronous
+  (Typer does not await coroutines), so async work goes through `asyncio.run`.
 - `server.py` owns the MCP surface: tool decorators, argument `Annotated[...,
-  Field(...)]` metadata, annotations, lifespan, CLI, the `doctor` command, and
-  `_as_tool_error`. It never builds URLs and never parses HTML.
+  Field(...)]` metadata, annotations, lifespan, `open_transport`, and
+  `_as_tool_error`. It never builds URLs, never parses HTML, and never imports
+  `cli.py`.
 - `discourse/*.py` owns one upstream area each: `topics` (listings and topic
   windows), `posts` (the `post_ids[]` window and single-post reads), `users`,
   `categories` (categories and tags). Each function takes ids/options and returns
@@ -153,6 +162,12 @@ and `describe_error`; add no fourth path.
   annotations, argument schema, cursor promises in the docstrings, and the
   `ToolError` text a caller sees. Listing tools does not touch linux.do, and the
   error cases are chosen so they fail before any request is built.
+- `tests/test_cli.py`: the command tree through `typer.testing.CliRunner` — a bare
+  invocation still serves stdio, an exposed bind without allowlists exits `2`, a
+  failed `doctor` exits `1`, `--json` emits one document, and `--site` reaches the
+  environment. Serving and probing are patched, so no socket opens. Only a fresh
+  process can prove that `--site` reaches `server.SITE`; `tests/test_sites.py`
+  runs one.
 - `FakeSession` subclasses `Session` and fakes `refresh`, so the suite never
   opens a browser. Keep `anyio_backend` pinned to asyncio.
 - Capture fixtures with `scripts/capture_fixtures.py`; it always scrubs

@@ -11,13 +11,15 @@ paging rules, the image handling — is shared.
 ## Choosing the site
 
 ```shell
-$ uv run linuxdo-mcp                      # linux.do, the default
-$ LINUXDO_SITE=idcflare uv run linuxdo-mcp
+$ uv run linuxdo-mcp                          # linux.do, the default
+$ uv run linuxdo-mcp --site idcflare          # the same server, reading idcflare.com
+$ LINUXDO_SITE=idcflare uv run linuxdo-mcp    # environment, for a host that sets it
 ```
 
-`LINUXDO_SITE` accepts `linuxdo` or `idcflare`. The site is resolved before any tool
-is described, so the tool names, their descriptions, and the server instructions all
-match the forum actually being read. A host that wants both runs two MCP entries:
+`--site` accepts `linuxdo` or `idcflare` and wins over `LINUXDO_SITE`. The site is
+resolved before any tool is described, so the tool names, their descriptions, and
+the server instructions all match the forum actually being read. A host that wants
+both runs two MCP entries:
 
 ```json
 {
@@ -25,8 +27,7 @@ match the forum actually being read. A host that wants both runs two MCP entries
     "linuxdo": { "command": "uv", "args": ["run", "linuxdo-mcp"] },
     "idcflare": {
       "command": "uv",
-      "args": ["run", "linuxdo-mcp"],
-      "env": { "LINUXDO_SITE": "idcflare" }
+      "args": ["run", "linuxdo-mcp", "--site", "idcflare"]
     }
   }
 }
@@ -93,15 +94,23 @@ missing piece. The idcflare instance never imports Playwright.
 ## Use
 
 ```shell
-$ uv run linuxdo-mcp doctor            # where am I? clearance age, edge status
-$ uv run linuxdo-mcp doctor --refresh  # linux.do: open the browser once and replace the clearance
-$ uv run linuxdo-mcp                   # stdio MCP server
-$ uv run linuxdo-mcp --transport streamable-http --host 127.0.0.1 --port 8000
+$ uv run linuxdo-mcp                        # stdio MCP server, linux.do
+$ uv run linuxdo-mcp --site idcflare        # stdio MCP server, idcflare.com
+$ uv run linuxdo-mcp serve --transport streamable-http --host 127.0.0.1 --port 8000
+$ uv run linuxdo-mcp status                 # local state: site, transport, clearance age
+$ uv run linuxdo-mcp doctor                 # status, then probe /latest.json
+$ uv run linuxdo-mcp doctor --refresh       # linux.do: open the browser once and replace the clearance
+$ uv run linuxdo-mcp version
 ```
 
+Every command accepts `--help`. `status` and `doctor` also accept `--json`, which
+prints one document instead of prose, so a script never parses labels; `doctor
+--no-probe` reports only local state.
+
 `doctor` reports the selected site, its transport, and its credential state, then probes
-`/latest.json` and — on idcflare — `/search.json`. On idcflare there is nothing to
-refresh, so `--refresh` prints that and does nothing.
+`/latest.json` and — on idcflare — `/search.json`. It exits `1` when the connection
+cannot be verified, which makes `linuxdo-mcp doctor` a usable health check. On idcflare
+there is nothing to refresh, so `--refresh` prints that and does nothing.
 
 For linux.do, the clearance lives in `${XDG_CACHE_HOME:-~/.cache}/linuxdo-mcp/` (mode
 `0600`), next to the Chromium profile. It is never printed, logged, or returned by a
