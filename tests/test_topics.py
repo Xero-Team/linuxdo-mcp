@@ -537,8 +537,43 @@ async def test_hot_reads_the_daily_top_listing() -> None:
     page = await topics.hot(http)
     # Discourse's "hot" is the daily top score; there is no separate endpoint.
     assert paths == ["/top.json"]
-    assert params == [{"period": "daily", "page": "0"}]
+    assert params == [{"period": "daily", "page": "0", "per_page": "50"}]
     assert len(page.topics) == len(raw["topic_list"]["topics"])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "call",
+    [
+        topics.latest,
+        lambda http: topics.top(http, period="weekly"),
+        lambda http: topics.category(http, path="develop", category_id=4),
+    ],
+)
+async def test_the_wide_listings_ask_for_fifty(call: object) -> None:
+    raw = fixture(latest_fixture_name())
+    http, _, params = recording(raw)
+    await call(http)  # type: ignore[operator]
+    # Verified 2026-12-09: these routes answer with 50 topics when asked, which
+    # halves the pages a caller walks.
+    assert params[0]["per_page"] == "50"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda http: topics.by_tag(http, tag="ChatGPT"),
+        lambda http: topics.filter_topics(http, order="latest"),
+    ],
+)
+async def test_the_routes_that_ignore_per_page_do_not_send_it(call: object) -> None:
+    raw = fixture(latest_fixture_name())
+    http, _, params = recording(raw)
+    await call(http)  # type: ignore[operator]
+    # /tag/{tag}.json and /filter.json stay at 30 whatever they are asked
+    # (verified 2026-12-09), so asking would only be a claim the page cannot keep.
+    assert "per_page" not in params[0]
 
 
 @pytest.mark.anyio
@@ -556,6 +591,83 @@ def test_filter_query_keeps_only_the_terms_it_was_given() -> None:
     assert topics.filter_query(order="latest") == "order:latest"
     assert topics.filter_query(order="views", tag="ChatGPT") == "tag:ChatGPT order:views"
     assert topics.filter_query(order="posts", status="closed") == "status:closed order:posts"
+
+
+@pytest.mark.anyio
+async def test_the_summary_view_asks_for_the_summary() -> None:
+    raw = fixture(topic_fixture_path().name)
+    http, paths, params = recording(raw)
+    await topics.topic(http, raw["id"], summary=True)
+    assert paths == [f"/t/{raw['id']}.json"]
+    assert params[0]["filter"] == "summary"
+    # The summary is still a read of the author's own Markdown.
+    assert params[0]["include_raw"] == "true"
+    assert "username_filters" not in params[0]
+
+
+@pytest.mark.anyio
+async def test_the_author_view_asks_for_one_username() -> None:
+    raw = fixture(topic_fixture_path().name)
+    http, _, params = recording(raw)
+    await topics.topic(http, raw["id"], author="neo")
+    assert params[0]["username_filters"] == "neo"
+    # linux.do drops the summary when a username filter is present, so the two
+    # are never sent together.
+    assert "filter" not in params[0]
+
+
+@pytest.mark.anyio
+async def test_the_view_says_which_read_arrived() -> None:
+    raw = fixture(topic_fixture_path().name)
+    assert (await topics.topic(http_for(raw), raw["id"])).view == "all"
+    assert (await topics.topic(http_for(raw), raw["id"], summary=True)).view == "summary"
+    assert (await topics.topic(http_for(raw), raw["id"], author="neo")).view == "author"
+
+
+def summary_payload(*post_numbers: int, stream: list[int], highest: int) -> dict[str, Any]:
+    """A summary response: the topic's numbering, but the summary's own stream."""
+    payload = topic_payload(*post_numbers, highest=highest)
+    payload["post_stream"]["stream"] = stream
+    return payload
+
+
+@pytest.mark.anyio
+async def test_a_summary_walk_is_bounded_by_the_summary_not_the_topic() -> None:
+    # largest_post_number describes the whole topic; the summary holds 40 posts.
+    payload = summary_payload(1, 2, 3, stream=[1000 + n for n in range(1, 41)], highest=9000)
+    topic = await topics.topic(http_for(payload), 7, summary=True)
+    assert topic.next_post_number == 4
+    assert topic.stream_length == 40
+    assert topic.highest_post_number == 9000
+
+
+@pytest.mark.anyio
+async def test_the_last_summary_window_has_no_cursor() -> None:
+    payload = summary_payload(1, 2, 3, stream=[1001, 1002, 1003], highest=9000)
+    topic = await topics.topic(http_for(payload), 7, summary=True)
+    # Verified on linux.do: a 99-post summary of a topic whose numbering runs to
+    # 10077. Treating highest_post_number as the end would walk a hundred empty
+    # windows after the summary ran out.
+    assert topic.next_post_number is None
+
+
+@pytest.mark.anyio
+async def test_a_summary_post_outside_the_stream_ends_the_walk() -> None:
+    payload = summary_payload(1, 2, stream=[9999], highest=9000)
+    topic = await topics.topic(http_for(payload), 7, summary=True)
+    # A post the view does not list cannot be placed in it, and a cursor guessed
+    # from it would land the caller back in this same window.
+    assert topic.next_post_number is None
+
+
+@pytest.mark.anyio
+async def test_the_author_view_has_no_cursor_even_with_posts_left() -> None:
+    payload = topic_payload(1, 108, 471, highest=1903)
+    topic = await topics.topic(http_for(payload), 7, author="neo")
+    # linux.do answers this view with the same posts whatever post_number says,
+    # so handing a cursor back would loop the caller forever.
+    assert topic.next_post_number is None
+    assert topic.highest_post_number == 1903
 
 
 @pytest.mark.anyio

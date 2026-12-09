@@ -136,7 +136,7 @@ own shell (`doctor --refresh`).
 | `search`          | keyword hits with their topic, post, excerpt, and author (**idcflare only**)                                          |
 | `list_categories` | category and subcategory ids and slugs, cached ten minutes                                                          |
 | `list_tags`       | tag names with topic counts, for `browse_topics(tag=...)`                                                             |
-| `get_topic`       | the posts of one topic, as text; walk a long one with `next_post_number`                                              |
+| `get_topic`       | the posts of one topic, as text; walk a long one with `next_post_number`, or ask for `summary` / `author` first |
 | `get_post`        | one post by id, without pulling the topic window                                                                      |
 | `get_post_image`  | one image of a post as an MCP image block, size-capped                                                                |
 | `get_user`        | a profile, plus activity totals and recent topics with `include_summary`                                              |
@@ -172,8 +172,10 @@ redirects. Redirects are reported, not followed: a hop would leave the site's
 allowlist, so a 3xx names its `Location` in the error instead.
 
 Paging is cursor-driven: `browse_topics` returns `next_page`, and passing it back
-as `page` yields the next window (`null` means the listing ended). Page sizes are
-30 except for `top` and `hot`, which are 50 — read `per_page` rather than assuming.
+as `page` yields the next window (`null` means the listing ended). A page holds 50
+topics on `latest`, `top`, `hot`, and `category`, and 30 on `filter` and `tag`,
+which cap it there — read `per_page` rather than assuming, because the server asks
+for the widest page each route will give.
 `limit` defaults to 50. Trim it below the page size and the reply is cut, `trimmed`
 says how many topics were withheld, and `next_page` is `null`: a page cursor starts
 after the whole upstream page, so hand it back and the withheld tail is skipped for
@@ -191,6 +193,16 @@ holes, so it exceeds `posts_count` and `stream_length`. Exact posts come from
 `post_ids`, which costs a second upstream call because linux.do ignores that
 parameter on the topic route; its `next_post_number` continues by position from the
 highest requested number, not by id.
+
+A topic with thousands of posts is not worth walking window by window. `summary=true`
+asks Discourse for its own summary — the original post plus the replies it scores
+highest, about a hundred posts — which the forum serves with its own stream, so
+`next_post_number` ends at the end of the summary rather than of the topic (measured
+on a 8,453-post linux.do topic: 99 summary posts instead of 8,455). `author=username`
+reads one person's posts in the whole topic in a single response, and returns
+`next_post_number: null` because linux.do ignores `post_number` in that view; compare
+`stream_length` with `chunk_size` to see whether the view was cut. `view` in the
+result says which of the three reads arrived.
 
 ## Bodies, images, and truncation
 

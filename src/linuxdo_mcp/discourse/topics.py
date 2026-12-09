@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import parse_qs, urlparse
 
 from linuxdo_mcp.discourse.posts import DEFAULT_MAX_POST_CHARS, as_post, window
@@ -15,22 +15,40 @@ if TYPE_CHECKING:
 # Discourse's "hot" is the daily top score, not a velocity or controversy metric.
 HOT_PERIOD = "daily"
 
+# A listing page holds 30 topics unless the request asks wider. Verified 2026-12-09
+# on linux.do: `/latest.json`, `/c/{slug}/{id}.json`, `/top.json` and `/hot.json`
+# answer with 50 when asked, which halves the pages a caller has to walk.
+# `/filter.json` and `/tag/{tag}.json` ignore the parameter and stay at 30.
+LISTING_PER_PAGE = 50
+
+# Which part of a topic a read asked for. Discourse answers each with its own
+# stream and its own notion of the last window.
+View = Literal["all", "summary", "author"]
+
 
 async def latest(http: Http, *, page: int = 0) -> ListingPage:
     """Read ``/latest.json``: the newest topics, one page at a time."""
-    payload = await http.get_json("/latest.json", params={"page": page})
+    payload = await http.get_json(
+        "/latest.json", params={"page": page, "per_page": LISTING_PER_PAGE}
+    )
     return _listing(payload)
 
 
 async def top(http: Http, *, period: str = "weekly", page: int = 0) -> ListingPage:
     """Read ``/top.json`` for a time window."""
-    payload = await http.get_json("/top.json", params={"period": period, "page": page})
+    payload = await http.get_json(
+        "/top.json",
+        params={"period": period, "page": page, "per_page": LISTING_PER_PAGE},
+    )
     return _listing(payload)
 
 
 async def hot(http: Http, *, page: int = 0) -> ListingPage:
     """Read ``/top.json?period=daily``: what Discourse scores highest today."""
-    payload = await http.get_json("/top.json", params={"period": HOT_PERIOD, "page": page})
+    payload = await http.get_json(
+        "/top.json",
+        params={"period": HOT_PERIOD, "page": page, "per_page": LISTING_PER_PAGE},
+    )
     return _listing(payload)
 
 
@@ -86,7 +104,7 @@ async def category(
     reorders the page); a ``period`` is ignored there, so an ordered category
     listing spans all time rather than a window.
     """
-    params: dict[str, Any] = {"page": page}
+    params: dict[str, Any] = {"page": page, "per_page": LISTING_PER_PAGE}
     if order:
         params["order"] = order
     # A category page is a live listing, not the catalog: it must refresh like
@@ -101,6 +119,8 @@ async def topic(
     *,
     post_ids: list[int] | None = None,
     post_number: int | None = None,
+    summary: bool = False,
+    author: str | None = None,
     include_raw: bool = True,
     max_chars: int = DEFAULT_MAX_POST_CHARS,
 ) -> Topic:
@@ -110,6 +130,14 @@ async def topic(
     exact, a post number gets the window that contains it (verified: asking for
     post 21 of a 20-per-window topic returns 16-35, so windows overlap rather
     than skip).
+
+    ``summary`` and ``author`` ask for a narrower topic. The summary view is
+    Discourse's own: the original post plus the replies it scores highest, about
+    a hundred posts in all, which is how a topic of thousands is read in a few
+    windows instead of hundreds (verified 2026-12-09 on linux.do: topic 482293
+    reported 8453 posts and a summary stream of 99). The author view answers with
+    one person's posts across the whole topic and ignores ``post_number``, so it
+    has no cursor.
 
     linux.do ignores ``post_ids[]`` on ``/t/{id}.json`` and answers with the head
     window anyway (verified 2026-12-01), so exact ids go through
@@ -128,11 +156,28 @@ async def topic(
                 "or belonging to another topic)."
             )
         return _topic(header, posts=posts)
+    view: View = "author" if author else ("summary" if summary else "all")
+    params = _view_params(include_raw, post_number, view=view, author=author)
+    payload = await http.get_json(f"/t/{topic_id}.json", params=params, ttl=0.0)
+    return _topic(payload, view=view, include_raw=include_raw, max_chars=max_chars)
+
+
+def _view_params(
+    include_raw: bool,
+    post_number: int | None,
+    *,
+    view: View,
+    author: str | None,
+) -> dict[str, Any]:
+    """Build the query for one topic read: raw body, the window, and the view."""
     params = _raw_param(include_raw)
     if post_number is not None:
         params["post_number"] = post_number
-    payload = await http.get_json(f"/t/{topic_id}.json", params=params, ttl=0.0)
-    return _topic(payload, include_raw=include_raw, max_chars=max_chars)
+    if view == "summary":
+        params["filter"] = "summary"
+    if author:
+        params["username_filters"] = author
+    return params
 
 
 def _raw_param(include_raw: bool) -> dict[str, Any]:
@@ -208,6 +253,7 @@ def _topic(
     payload: dict[str, Any],
     *,
     posts: list[Post] | None = None,
+    view: View = "all",
     include_raw: bool = True,
     max_chars: int = DEFAULT_MAX_POST_CHARS,
 ) -> Topic:
@@ -233,28 +279,54 @@ def _topic(
         # only the requested posts, not the header's head window.
         chunk_size=len(mapped),
         stream_length=len(stream_ids) if isinstance(stream_ids, list) else None,
+        view=view,
         posts=mapped,
-        next_post_number=_next_post_number(
-            payload,
-            [post.post_number for post in mapped if post.post_number is not None],
-        ),
+        next_post_number=_next_post_number(payload, mapped, view=view),
     )
 
 
-def _next_post_number(payload: dict[str, Any], numbers: list[int]) -> int | None:
-    """The cursor for the next window: one past the highest post number returned.
+def _next_post_number(payload: dict[str, Any], posts: list[Post], *, view: View) -> int | None:
+    """The cursor for the next window, or None when this read ends the view.
 
-    Deleted posts leave holes in the numbering, so the end of a topic is
+    Deleted posts leave holes in the numbering, so the whole topic ends at
     ``highest_post_number``, not ``posts_count`` (verified 2026-12-01: 413
     visible posts, highest post number 422).
+
+    The two narrower views end elsewhere. A summary's stream holds about a
+    hundred ids while ``highest_post_number`` still describes the whole topic, so
+    the position in the stream is the only honest end. One author's view has no
+    cursor at all: linux.do ignores ``post_number`` there and answers the same
+    window every time (verified: 1, 21, and 61 returned the same 13 posts), so a
+    cursor handed back would make a caller loop.
     """
-    numbers = [number for number in numbers if number > 0]
-    if not numbers:
+    numbered = [post for post in posts if post.post_number and post.post_number > 0]
+    if not numbered:
         return None
+    last = max(numbered, key=lambda post: post.post_number or 0)
+    if view == "author":
+        return None
+    if view == "summary":
+        return _summary_next(payload, last)
     highest = payload.get("highest_post_number")
     if not isinstance(highest, int):
         highest = payload.get("posts_count")
-    last = max(numbers)
-    if isinstance(highest, int) and last >= highest:
+    if isinstance(highest, int) and (last.post_number or 0) >= highest:
         return None
-    return last + 1
+    return (last.post_number or 0) + 1
+
+
+def _summary_next(payload: dict[str, Any], last: Post) -> int | None:
+    """Where the summary view continues, or None when this window ends it.
+
+    The summary sends its own stream — the hundred-odd ids it would show — so the
+    window holding the stream's last id is the last window. A post the stream does
+    not list cannot be placed in the view at all, and guessing a cursor from it
+    would land the caller back in this same window.
+    """
+    stream = (payload.get("post_stream") or {}).get("stream")
+    if not isinstance(stream, list) or not stream:
+        return None
+    position = next((index for index, post_id in enumerate(stream) if post_id == last.id), None)
+    if position is None or position + 1 >= len(stream):
+        return None
+    return (last.post_number or 0) + 1

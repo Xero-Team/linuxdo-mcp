@@ -31,22 +31,38 @@ def call_text(result: object) -> str:
 
 
 def test_topic_window_accepts_no_selector() -> None:
-    _check_topic_window(None, None)
+    _check_topic_window(None, None, False, None)
 
 
 def test_topic_window_accepts_exact_ids() -> None:
-    _check_topic_window([1, 2], None)
+    _check_topic_window([1, 2], None, False, None)
 
 
 def test_topic_window_accepts_a_post_number() -> None:
-    _check_topic_window(None, 21)
+    _check_topic_window(None, 21, False, None)
 
 
-def test_topic_window_rejects_both_selectors() -> None:
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: _check_topic_window([1, 2], 21, False, None),
+        lambda: _check_topic_window([1, 2], None, True, None),
+        lambda: _check_topic_window([1, 2], None, False, "neo"),
+    ],
+)
+def test_topic_window_rejects_ids_together_with_a_view(call: object) -> None:
     with pytest.raises(ToolError) as excinfo:
-        _check_topic_window([1, 2], 21)
+        call()  # type: ignore[operator]
+    # ids and a view cannot describe the same read: one is exact posts, the other
+    # a window of a narrower stream.
     assert "not both" in str(excinfo.value)
-    assert "post_number" in str(excinfo.value)
+
+
+def test_topic_window_rejects_summary_and_author_together() -> None:
+    with pytest.raises(ToolError) as excinfo:
+        _check_topic_window(None, None, True, "neo")
+    assert "not both" in str(excinfo.value)
+    assert "summary" in str(excinfo.value)
 
 
 @pytest.mark.anyio
@@ -79,10 +95,17 @@ async def test_get_topic_offers_both_selectors_and_the_body_controls() -> None:
         "topic_id",
         "post_ids",
         "post_number",
+        "summary",
+        "author",
         "include_raw",
         "max_post_chars",
     }
     assert schema.get("required") == ["topic_id"]
+    properties = schema["properties"]
+    assert properties["summary"]["default"] is False
+    assert properties["author"]["default"] is None
+    # The two narrower views are opt-in: the default read is still the whole topic.
+    assert properties["post_number"]["default"] is None
 
 
 @pytest.mark.anyio

@@ -394,7 +394,17 @@ class Topic(BaseModel):
         description=(
             "Post ids in the topic's full stream, including slots for deleted posts; it can "
             "differ from posts_count by a few. Compare with highest_post_number, not this, "
-            "to tell whether more calls remain. Null when the response carried no stream."
+            "to tell whether more calls remain. For a summary or author read this is the "
+            "length of that view's stream, not of the whole topic. Null when the response "
+            "carried no stream."
+        ),
+    )
+    view: Literal["all", "summary", "author"] = Field(
+        default="all",
+        description=(
+            "Which part of the topic this response is: the whole topic, Discourse's summary "
+            "(the original post plus its most notable replies), or one author's posts. It "
+            "explains the counts above and why next_post_number is null."
         ),
     )
     posts: list[Post] = Field(description="Embedded posts, in topic order.")
@@ -403,7 +413,10 @@ class Topic(BaseModel):
         description=(
             "Pass back as `post_number` to read the window after these posts; null when "
             "this window reaches the last post. For a `post_ids` read it is derived from "
-            "the highest requested post number, so it continues by position, not by id."
+            "the highest requested post number, so it continues by position, not by id. "
+            "A summary read stops at the end of the summary, not of the topic, and an "
+            "author read is always null: that view answers with the author's posts in "
+            "one response and ignores the cursor."
         ),
     )
 

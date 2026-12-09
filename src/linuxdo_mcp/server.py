@@ -114,13 +114,16 @@ Typical flow:
    `action_code` is a small action (the topic was pinned or closed), not missing text.
    To read further, pass next_post_number back as post_number; null means the last
    window. Windows overlap, so a few posts may repeat.
-3. get_post(topic_id, post_id) when only one post matters, or
+3. For a topic with hundreds of posts, ask get_topic for summary=true first (the original
+   post plus its best replies, about a hundred posts) or author=username (one person's
+   posts in one response) instead of walking every window.
+4. get_post(topic_id, post_id) when only one post matters, or
    get_topic(topic_id, post_ids=[...]) for exact posts.
-4. get_post_image(topic_id, post_id, index) when a picture itself has to be seen: it returns
+5. get_post_image(topic_id, post_id, index) when a picture itself has to be seen: it returns
    the file as an image block, one per call, with index taken from that post's images.
-5. A post whose body hit max_post_chars reports truncated=true; read that post again with
+6. A post whose body hit max_post_chars reports truncated=true; read that post again with
    a larger cap rather than treating the cut text as the whole post.
-6. get_user(username) for who wrote something; add include_summary=true for
+7. get_user(username) for who wrote something; add include_summary=true for
    activity totals and their recent topics.
 
 {_recovery_note(site)}
@@ -366,9 +369,9 @@ async def browse_topics(
             le=50,
             description=(
                 "Keep only this many topics from the page. A page holds per_page topics "
-                "upstream (30, or 50 for top/hot). Trimming reports `trimmed` and withdraws "
-                "`next_page`, because a page cursor cannot resume mid-page; keep 50 when you "
-                "plan to page."
+                "upstream (50 for latest, top, hot, and category; 30 for filter and tag). "
+                "Trimming reports `trimmed` and withdraws `next_page`, because a page "
+                "cursor cannot resume mid-page; keep 50 when you plan to page."
             ),
         ),
     ] = 50,
@@ -380,7 +383,8 @@ async def browse_topics(
     call as `top` with period=daily.
 
     To page, pass the previous page's `next_page` back as `page`; it is null on
-    the last page. A page holds per_page topics (30, or 50 for top/hot), so leave
+    the last page. A page holds per_page topics — 50 for latest, top, hot, and
+    category, 30 for filter and tag, which the forum caps there — so leave
     `limit` at 50 while paging: a smaller `limit` trims the reply, reports how
     many it withheld in `trimmed`, and withholds `next_page`, because a page
     cursor cannot resume mid-page. Raise `limit` to read the withheld tail.
@@ -783,6 +787,29 @@ async def get_topic(
             ),
         ),
     ] = None,
+    summary: Annotated[
+        bool,
+        Field(
+            description=(
+                "Read Discourse's summary instead of the full thread: the original post plus "
+                "the replies it scores highest, about a hundred posts in all. Use it first on "
+                "a topic with hundreds of posts, and walk it with next_post_number like any "
+                "other read. Cannot be combined with post_ids or author."
+            )
+        ),
+    ] = False,
+    author: Annotated[
+        str | None,
+        Field(
+            max_length=64,
+            description=(
+                "Read only this user's posts in the topic (只看某作者), in one response. "
+                "Login name, not the display name. The response has no cursor: the forum "
+                "answers this view as a set, and stream_length says whether it was cut. "
+                "Cannot be combined with post_ids or summary."
+            ),
+        ),
+    ] = None,
     include_raw: Annotated[
         bool,
         Field(
@@ -816,10 +843,14 @@ async def get_topic(
     a post number gets whichever window contains it. For a single known post,
     prefer get_post: it makes one request instead of a header plus a window.
 
+    Two narrower reads cost the same and save a lot: `summary` gives the topic's
+    hundred or so best posts instead of thousands, and `author` gives one
+    person's posts in one response. `view` in the result says which one arrived.
+
     Each post carries `images` in document order, and `truncated` when its body
     hit max_post_chars.
     """
-    _check_topic_window(post_ids, post_number)
+    _check_topic_window(post_ids, post_number, summary, author)
     app = _app(ctx)
     try:
         return await topics_mod.topic(
@@ -827,6 +858,8 @@ async def get_topic(
             topic_id,
             post_ids=post_ids,
             post_number=post_number,
+            summary=summary,
+            author=author,
             include_raw=include_raw,
             max_chars=max_post_chars,
         )
@@ -834,12 +867,23 @@ async def get_topic(
         raise _as_tool_error(exc) from exc
 
 
-def _check_topic_window(post_ids: list[int] | None, post_number: int | None) -> None:
-    """get_topic takes exact ids or a position, never both."""
-    if post_ids and post_number is not None:
+def _check_topic_window(
+    post_ids: list[int] | None,
+    post_number: int | None,
+    summary: bool,
+    author: str | None,
+) -> None:
+    """get_topic names one window: exact ids, a position, or a narrower view."""
+    if post_ids and (post_number is not None or summary or author):
         raise ToolError(
-            "get_topic takes post_ids or post_number, not both: use post_ids for exact "
-            "posts, or post_number to read a window by position."
+            "get_topic takes post_ids or a window selector, not both: ids are exact posts, "
+            "while post_number, summary, and author each name a window. Drop post_ids to "
+            "use them."
+        )
+    if summary and author:
+        raise ToolError(
+            "get_topic takes summary or author, not both: summary is the topic's best posts, "
+            "author is one person's posts."
         )
 
 

@@ -61,20 +61,42 @@ Verified 2026-12-01 on all four listing shapes:
 ```
 
 `page` is the one cursor every route accepts; `page=0` and omitting it are the
-same page. `per_page` is 30 everywhere except `/top.json`, which uses 50 — so a
-caller must read the cursor rather than assume a fixed offset. The cursor
-`more_topics_url` is an HTML path (`/latest?no_definitions=true&page=1`), not a
-JSON path: extract its `page` value instead of requesting it. Discourse answers
-200 with an empty `topics` list past the end of a short listing, but rejects a
-very large page with 400 `invalid_parameters`.
+same page. A caller must read the cursor rather than assume a fixed offset,
+because the page width differs by route. The cursor `more_topics_url` is an HTML
+path (`/latest?no_definitions=true&page=1`), not a JSON path: extract its `page`
+value instead of requesting it. Discourse answers 200 with an empty `topics` list
+past the end of a short listing, but rejects a very large page with 400
+`invalid_parameters`.
+
+Page width, verified 2026-12-09 on linux.do with `per_page=50`:
+
+```text
+/latest.json?per_page=50            -> 50 topics, per_page 50
+/latest.json?page=2&per_page=50     -> 50 topics, cursor still present
+/c/develop/4.json?per_page=50       -> 50 topics
+/top.json?period=weekly&per_page=50 -> 50 topics
+/hot.json?per_page=50               -> 50 topics
+/filter.json?q=order:latest&per_page=50 -> 30 topics (IGNORED)
+/tag/chatgpt.json?per_page=50           -> 30 topics (IGNORED)
+```
+
+So `latest`, `/c/`, `top` and `hot` honour the parameter and `filter` and `tag`
+do not — the difference the server's `limit` description quotes. Without it the
+default is 30 on every route (`top` was measured at 50 on the same day, but 30 is
+what the others send, so always read `topic_list.per_page` instead of assuming).
 
 ## `/top.json?period=…`
 
 Same envelope as `latest`. `period` accepts `daily`, `weekly`, `monthly`,
 `quarterly`, `yearly`, `all`. Verified 200 for `weekly` and `daily` on linux.do
-(2026-12-01); this route pages 50 at a time, unlike every other listing at 30.
-Discourse calls the daily window "hot", and it is a score over the last day, not
-a velocity or controversy measure.
+(2026-12-01); this route pages 50 at a time by default. Discourse calls the daily
+window "hot", and it is a score over the last day, not a velocity or controversy
+measure.
+
+`/hot.json` also exists on linux.do (verified 2026-12-09: 200, `per_page` 30 by
+default, 50 when asked) and is a different list from `top?period=daily`. The
+server keeps reading the daily top, because that is what its tool descriptions
+promise callers.
 
 ## `/filter.json?q=…`
 
@@ -203,6 +225,40 @@ Three consequences the server depends on:
 3. **The end of a topic is `highest_post_number`, not `posts_count`.** Deleted
    posts leave holes: 413 visible posts but numbering runs to 422, so comparing
    against `posts_count` would end the walk nine posts early.
+
+### Narrower views of one topic
+
+Verified 2026-12-09 on linux.do (topic 482293, 8453 visible posts,
+`highest_post_number` 10077):
+
+```text
+/t/{id}.json                       -> 20 posts,  stream 8455
+/t/{id}.json?filter=summary        -> 20 posts,  stream 99    (window 1)
+/t/{id}.json?filter=summary&post_number=21  -> 20 posts (window 16-35)
+/t/{id}.json?filter=summary&post_number=81  -> 20 posts (window 76-95)
+/t/{id}.json?filter=summary&include_raw=true -> raw Markdown, same windows
+/t/{id}.json?username_filters=neo  -> all 13 of that user's posts, stream 13
+/t/{id}.json?username_filters=neo&post_number=61 -> same 13 posts (IGNORED)
+/t/{id}.json?chunk_size=100        -> 20 posts (IGNORED)
+/t/{id}.json?print=true            -> 422 {"errors":["您执行此操作的次数过多，请稍后再试。"]}
+```
+
+Two consequences:
+
+1. **`filter=summary` is a view with its own stream.** It carries the original post
+   plus the replies Discourse scores highest — about a hundred ids — while
+   `highest_post_number` still describes the whole topic. `post_number` pages
+   inside it normally, so a walk ends at the end of *the stream*, which the
+   number cannot tell you.
+2. **`username_filters` is a set, not a window.** It is honoured (unlike
+   `post_ids[]`) and answers with the user's posts across the whole topic,
+   ignoring `post_number`; `stream` is the same set, so a complete view has
+   `len(stream) == len(posts)`. Handing back a `post_number` cursor there would
+   re-read the same posts forever.
+
+`print=true` — Discourse's whole-topic print view, which returns 1000 posts in one
+request on idcflare — is throttled by linux.do into a 422 for anonymous callers,
+so it is not a route this server can use.
 
 `/t/{id}/posts.json` keys: `id`, `post_stream`, `related_topics`, `user_badges`;
 it carries no topic header (`title`, `tags`, `highest_post_number`), which is why

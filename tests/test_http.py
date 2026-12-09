@@ -24,6 +24,9 @@ from linuxdo_mcp.session import Session
 from linuxdo_mcp.transport import Headers
 
 CHALLENGE_HTML = b"<html><head><title>Just a moment...</title></head><body>cf_chl_opt</body></html>"
+CHINESE_CHALLENGE_HTML = (
+    "<html><head><title>请稍候…</title></head><body>linux.do | Cloudflare</body></html>".encode()
+)
 
 
 class FakeSession(Session):
@@ -230,12 +233,110 @@ async def test_not_found_carries_the_path() -> None:
 
 @pytest.mark.anyio
 async def test_rate_limit_reports_wait() -> None:
-    handler, _ = windowed(httpx.Response(429, headers={"retry-after": "37"}, json={}))
+    handler, seen = windowed(httpx.Response(429, headers={"retry-after": "37"}, json={}))
     http = make_http(handler)
     with pytest.raises(RateLimitedError) as excinfo:
         await http.get_json("/latest.json")
     assert excinfo.value.retry_after == 37
     assert "retry in 37s" in str(excinfo.value)
+    # A cooldown longer than a tool call should sit through is reported, not slept.
+    assert len(seen) == 1
+
+
+@pytest.mark.anyio
+async def test_a_short_rate_limit_is_waited_out_once() -> None:
+    handler, seen = windowed(
+        httpx.Response(429, headers={"retry-after": "0.01"}, json={"error_type": "rate_limit"}),
+        httpx.Response(200, json={"ok": True}),
+    )
+    http = make_http(handler)
+    # The forum named a wait this call can afford, so it retries instead of
+    # failing a tool call the caller could only re-run blindly.
+    assert await http.get_json("/latest.json") == {"ok": True}
+    assert len(seen) == 2
+
+
+@pytest.mark.anyio
+async def test_a_rate_limit_that_repeats_is_reported_after_one_wait() -> None:
+    handler, seen = windowed(httpx.Response(429, headers={"retry-after": "0.01"}, json={}))
+    http = make_http(handler)
+    with pytest.raises(RateLimitedError):
+        await http.get_json("/latest.json")
+    # One wait, one retry: sleeping twice over the same cooldown is how a caller
+    # earns a longer one.
+    assert len(seen) == 2
+
+
+@pytest.mark.anyio
+async def test_a_rate_limit_without_a_wait_is_reported() -> None:
+    handler, seen = windowed(httpx.Response(429, json={"errors": ["slow down"]}))
+    http = make_http(handler)
+    with pytest.raises(RateLimitedError):
+        await http.get_json("/latest.json")
+    # No Retry-After means the forum did not say how long; guessing is worse than
+    # telling the caller to retry in the default window.
+    assert len(seen) == 1
+
+
+@pytest.mark.anyio
+async def test_a_challenge_under_429_refreshes_instead_of_waiting() -> None:
+    handler, seen = windowed(
+        httpx.Response(
+            429,
+            headers={"cf-mitigated": "challenge", "retry-after": "0"},
+            content=CHALLENGE_HTML,
+        ),
+        httpx.Response(200, json={"ok": True}),
+    )
+    session = FakeSession()
+    http = make_http(handler, session)
+    assert await http.get_json("/latest.json") == {"ok": True}
+    # The edge serves its interstitial under 429 too; slowing down would leave the
+    # stale clearance in place, so this has to reach the refresher.
+    assert session.refreshes == 1
+    assert len(seen) == 2
+
+
+def test_a_challenge_under_429_is_recognised_from_the_body() -> None:
+    response = httpx.Response(
+        429,
+        headers={"content-type": "text/html; charset=UTF-8"},
+        content=CHALLENGE_HTML,
+        request=httpx.Request("GET", "/"),
+    )
+    assert is_challenge(response)
+
+
+def test_the_chinese_interstitial_is_recognised() -> None:
+    response = httpx.Response(
+        403,
+        headers={"content-type": "text/html; charset=UTF-8"},
+        content=CHINESE_CHALLENGE_HTML,
+        request=httpx.Request("GET", "/"),
+    )
+
+    assert is_challenge(response)
+
+
+def test_a_chinese_sentence_without_the_edge_is_not_a_challenge() -> None:
+    # Both halves are needed: either word alone shows up in ordinary forum pages.
+    response = httpx.Response(
+        403,
+        headers={"content-type": "text/html; charset=UTF-8"},
+        content="<html><title>请稍候</title><body>稍后再看</body></html>".encode(),
+        request=httpx.Request("GET", "/"),
+    )
+    assert not is_challenge(response)
+
+
+def test_a_plain_429_json_body_is_not_a_challenge() -> None:
+    response = httpx.Response(
+        429,
+        headers={"content-type": "application/json"},
+        content=b'{"errors":["too many requests"]}',
+        request=httpx.Request("GET", "/"),
+    )
+    assert not is_challenge(response)
 
 
 @pytest.mark.anyio

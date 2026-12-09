@@ -43,11 +43,29 @@ MAX_BODY_BYTES: Final = 8 * 1024 * 1024
 MAX_IMAGE_BYTES: Final = 8 * 1024 * 1024
 CACHE_TTL: Final = 60.0
 CACHE_SIZE: Final = 64
+# A 429 that names a short cooldown is worth sleeping through once, because the
+# alternative is a failed tool call the caller can only retry blindly. A longer
+# one is reported instead: no tool call sits for a minute waiting on a forum.
+RATE_LIMIT_WAIT: Final = 10.0
 DEFAULT_HEADERS: Final = {
     "Accept": "application/json",
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
 }
-_CHALLENGE_MARKERS: Final = (b"Just a moment...", b"cf_chl_opt", b"cf-challenge")
+# The edge serves an interstitial instead of Discourse; any one of these markers
+# is what it looks like. Verified 2026-12-09 against linux.do's challenge page.
+_CHALLENGE_MARKERS: Final = (
+    "just a moment",
+    "cf_chl_opt",
+    "cf-challenge",
+    "cf-turnstile",
+    "challenge-platform",
+    "challenges.cloudflare.com",
+    "attention required",
+    "enable javascript and cookies to continue",
+)
+# A challenge can arrive as 403 or as 429; a 429 the edge uses for its own
+# interstitial must not be read as the forum asking us to slow down.
+_CHALLENGE_STATUSES: Final = frozenset({403, 429})
 
 
 @dataclass
@@ -71,17 +89,25 @@ def _default_port(parsed: Any) -> bool:
 def is_challenge(response: Any) -> bool:
     """Whether the edge answered instead of Discourse.
 
-    Two independent signals: the documented ``cf-mitigated`` header, and the HTML
-    interstitial body that shows up when a challenge is served without the header.
+    Two independent signals: the documented ``cf-mitigated`` header, which the
+    edge sets whatever status it serves a challenge under, and the interstitial
+    body that shows up when the header is missing. A 429 belongs here because
+    the edge serves its interstitial under that status too, and reading it as the
+    forum asking us to slow down sends the caller off to wait instead of sending
+    this server off to refresh the clearance.
     """
     if response.headers.get("cf-mitigated"):
         return True
-    if response.status_code not in {401, 403}:
+    if response.status_code not in _CHALLENGE_STATUSES:
         return False
     if not response.headers.get("content-type", "").startswith("text/html"):
         return False
-    body = response.content[:4096]
-    return any(marker in body for marker in _CHALLENGE_MARKERS)
+    text = response.content[:4096].decode("utf-8", "ignore").lower()
+    if any(marker in text for marker in _CHALLENGE_MARKERS):
+        return True
+    # The Chinese interstitial says "请稍候" in the title and names the edge
+    # elsewhere in the page; either word alone is a phrase a post could contain.
+    return "请稍候" in text and "cloudflare" in text
 
 
 class Http:
@@ -103,6 +129,8 @@ class Http:
         self._cache_size = cache_size
         self._cache: OrderedDict[str, _CacheEntry] = OrderedDict()
         self._refresh_lock = asyncio.Lock()
+        self._rate_limit_lock = asyncio.Lock()
+        self._limited_until = 0.0
 
     async def get_json(
         self,
@@ -191,9 +219,21 @@ class Http:
         path = urlparse(target).path
         last_status: int | None = None
         last_error: TransportError | None = None
+        waited_out = False
         for attempt in range(RETRY_ATTEMPTS):
             try:
                 async with self.transport.stream(target, headers=headers) as response:
+                    if response.status_code == 429:
+                        body = await _read_body(response, path, self.site.name)
+                        wait = None if is_challenge(body) else _short_wait(body)
+                        # One bounded wait per call: a clearance that keeps getting
+                        # challenged is the refresher's problem, and a cooldown that
+                        # repeats is the caller's answer to hear, not a further sleep.
+                        if wait is None or waited_out:
+                            return body
+                        await self._pace(wait)
+                        waited_out = True
+                        continue
                     if response.status_code in RETRY_STATUSES:
                         last_status = response.status_code
                         if attempt == RETRY_ATTEMPTS - 1:
@@ -217,6 +257,21 @@ class Http:
             f"{self.site.name} returned HTTP {last_status} for {path} after "
             f"{RETRY_ATTEMPTS} attempts."
         )
+
+    async def _pace(self, seconds: float) -> None:
+        """Wait out one rate-limit window, once, for every caller in it.
+
+        Tools that were limited together share the deadline: the first one sleeps
+        and the rest find it already spent, because each of them sleeping its own
+        copy of the same cooldown would hit the forum again at staggered times and
+        earn a longer one.
+        """
+        deadline = time.monotonic() + seconds
+        async with self._rate_limit_lock:
+            self._limited_until = max(self._limited_until, deadline)
+            remaining = self._limited_until - time.monotonic()
+            if remaining > 0:
+                await asyncio.sleep(remaining)
 
     def _headers(self) -> dict[str, str]:
         headers = dict(DEFAULT_HEADERS)
@@ -378,6 +433,26 @@ def _retry_after(response: Response) -> float:
         except ValueError:
             pass
     return 20.0
+
+
+def _short_wait(response: Response) -> float | None:
+    """The seconds a 429 names, when waiting them out is worth it.
+
+    Only a wait the forum states and this process can afford is returned. A
+    missing header means it did not say, and a cooldown longer than
+    :data:`RATE_LIMIT_WAIT` is the caller's decision to make, not a minute to sit
+    through inside a tool call.
+    """
+    raw = response.headers.get("retry-after")
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        return None
+    if 0.0 <= seconds <= RATE_LIMIT_WAIT:
+        return seconds
+    return None
 
 
 async def _read_image(
